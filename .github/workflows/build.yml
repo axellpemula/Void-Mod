@@ -302,7 +302,7 @@ jobs:
               || java -jar apktool.jar b base_src -o rebuilt.apk --use-aapt1
 
             # --- Inject mod dex at the next free index + libnative_imgui.so ---
-            mod_apk=$(ls mod-out/*.apk | head -1)
+            mod_apk=$(find mod-out -type f -name '*.apk' | head -1)
             echo "Mod APK: $mod_apk"
             existing=$(unzip -l rebuilt.apk | awk '{print $4}' | grep -cE '^classes[0-9]*\.dex$' || true)
             echo "Existing dex count: $existing"
