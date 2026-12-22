@@ -32,3 +32,17 @@ Free Chest	ProposalManager	public TimeSpan get_TimerChestTimeNeed()	0x51BB37C	67
 XP Boost	UserProgressionService	public void ChangeExperience(int delta)	0x53B13CC	116197	hook gap728 delta>0*mult	client-only server bisa tolak XP
 No Ads	AdvertisingAccessPolicy	public bool get_CanShowInterstitial()	0x516D750	51771	patch gap24 return false	client-only
 field gate _isPlayerTank	TankHealth	private bool _isPlayerTank; // 0x44 (FIELD offset, bukan RVA)	-	34947	baca byte instance+0x44	n/a
+No Ads policy	AdvertisingAccessPolicy	public bool get_IsAdsDisabled()	0x516D65C	51765	patch gap52 return true	client-only
+No Ads policy	AdvertisingAccessPolicy	public bool get_IsNoAdsActive()	0x516D690	51768	patch gap192 return true	client-only
+No Ads rewarded	AdvertisingAccessPolicy	public bool get_CanShowRewarded()	0x516D768	51774	patch gap40 return false	client-only
+No Ads gate	AdvertisingManager	private bool CanShowAd(AdModule module)	0x516E1A4	52047	patch gap76 return false	client-only
+No Ads gate	AdvertisingManager	public bool IsVideoAvailable()	0x516E578	52007	patch gap340 return false	client-only
+No Ads policy	AdvertisingNecessaryGameData	public bool get_IsNoAdsActive()	0x5172144	52152	patch gap20 return true	client-only
+No Ads SDK	MaxSdkAndroid	public static bool IsInterstitialReady(string adUnitIdentifier)	0x48ADCC8	1164180	patch gap288 return false	client-only
+No Ads SDK	MaxSdkAndroid	public static void ShowInterstitial(string adUnitIdentifier, string placement, string customData)	0x48ADDE8	1164183	patch gap436 ret	client-only
+No Ads SDK	MaxSdkAndroid	public static bool IsRewardedAdReady(string adUnitIdentifier)	0x48AE170	1164189	patch gap288 return false	client-only
+No Ads SDK	MaxSdkAndroid	public static void ShowRewardedAd(string adUnitIdentifier, string placement, string customData)	0x48AE290	1164192	patch gap436 ret	client-only
+No Ads banner	BannerClient	public void ShowBannerView()	0x4847434	1143430	patch gap124 ret	client-only
+No Ads banner	BannerClient	public virtual void LoadAd(AdRequest request)	0x4846428	1143427	patch gap212 ret	client-only
+No Ads banner	AdManagerBannerClient	public override void LoadAd(AdRequest request)	0x483EA90	1142957	patch gap212 ret	client-only
+Auto Aim field	Tank	<IsCheatAutoAimEnabled>k__BackingField (field 0x212, bukan RVA)	-	9691	sync byte field saat hook Tank hidup	client-only

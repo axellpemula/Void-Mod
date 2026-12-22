@@ -12,7 +12,7 @@ Build 100% lewat GitHub Actions; APK final adalah gabungan base APK game + mod
 | Weapon | Auto Aim, Ready Shot, No Cooldown, Shots, Shot Speed |
 | Match | Turn Time, No Wind, Bot Accuracy |
 | Economy | Set Coins, Set Gems, Free Chest, XP Boost |
-| Misc | No Ads (iklan selingan) |
+| Misc | No Ads (interstitial + rewarded + banner) |
 
 Fitur PvP/online bersifat **client-only** - state yang dipegang server (saldo,
 XP, giliran, damage hasil hitung ulang) tetap menang. Detail lengkap per target
@@ -48,12 +48,19 @@ didaftarkan `RegisterNatives` di `JNI_OnLoad` - tidak ada satu pun literal
 tersebut di `classes.dex`. Public key saat ini **placeholder**; ganti dengan key
 panel yang asli sebelum dipakai produksi.
 
+Key yang sudah pernah **valid disimpan otomatis** di prefs privat aplikasi;
+buka game lagi → auto-login tanpa mengetik ulang. Gagal jaringan sesaat
+(timeout/5xx/rate-limit) **tidak** mengakhiri sesi - refresh tiap 5 menit hanya
+menonaktifkan fitur kalau server benar-benar menolak key atau key kedaluwarsa.
+
 ## Uji perangkat (ringkas)
 
-1. Backup akun, pasang `TankStars-Mod-final-*`, Login key.
+1. Backup akun, pasang `TankStars-Mod-final-*`, Login key (sekali saja - sesudahnya auto-login).
 2. Catat saldo awal → Set Coins/Gems → cek wallet (menutup asumsi delta `ChangeCurrency`).
 3. Player: Tank HP 5000 + No Damage di PvE; geser Damage/Enemy Damage untuk lihat arahnya.
 4. Weapon/Match/Economy ikuti tabel fitur; **matikan Turn Time sebelum match selesai**.
 5. Reset lisensi → semua toggle mati dan patch ter-restore.
+6. Kalau keyboard tidak muncul saat mengetik di field mod, kirim logcat filter
+   `VoidMod` (ada log `IME refused to show` / `input dialog` untuk diagnosa).
 
 Detail langkah + daftar risiko: `docs/sweep-report.md`.
