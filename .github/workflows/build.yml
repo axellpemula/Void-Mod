@@ -175,18 +175,30 @@ jobs:
         with:
           name: Mod-Void-release-${{ github.run_number }}
           path: mod-out
+      # Recent cmdline-tools/sdkmanager require Java 17 (same as the build
+      # job's SDK install); apktool 2.9.3 runs fine on 17 as well.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '11'
+          java-version: '17'
       - uses: android-actions/setup-android@v3
         with:
           accept-android-sdk-licenses: false
           packages: ''
       - name: Install build-tools (aapt, zipalign, apksigner)
         run: |
-          printf 'y\n%.0s' {1..100} | sdkmanager --licenses > /dev/null
-          sdkmanager 'build-tools;29.0.3'
+          printf 'y\n%.0s' {1..100} | sdkmanager --licenses > /dev/null || true
+          attempt=0
+          until sdkmanager 'build-tools;29.0.3'; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::sdkmanager failed after $attempt attempts"
+              exit 1
+            fi
+            echo "sdkmanager attempt $attempt failed (likely transient) - retrying in 30s"
+            sleep 30
+          done
+          sdkmanager --list_installed
       - name: Merge mod into game APK
         shell: bash
         run: |
