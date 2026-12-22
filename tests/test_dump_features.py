@@ -224,7 +224,7 @@ class LicenseWiringTest(unittest.TestCase):
 
     def test_proguard_rules(self):
         self.assertIn('-keepclasseswithmembernames class * { native <methods>; }', self.proguard)
-        self.assertIn('-keep net.i2p.crypto.eddsa', self.proguard)
+        self.assertIn('-keep class net.i2p.crypto.eddsa', self.proguard)
         self.assertIn('-keep class com.aide.imgui.MainActivity', self.proguard)
         self.assertIn('public static void Start(android.content.Context);', self.proguard)
         self.assertIn("-repackageclasses 'o'", self.proguard)

@@ -10,7 +10,7 @@
 -keepclasseswithmembernames class * { native <methods>; }
 
 # Ed25519 signature verification for the license payload.
--keep net.i2p.crypto.eddsa.** { *; }
+-keep class net.i2p.crypto.eddsa.** { *; }
 
 # The merged game APK starts the overlay with a hardcoded smali call:
 #   invoke-static {p0}, Lcom/aide/imgui/MainActivity;->Start(Landroid/content/Context;)V
