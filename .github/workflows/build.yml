@@ -1,0 +1,83 @@
+name: Android debug build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check dump targets and menu labels
+        run: python3 tests/test_dump_features.py
+      # Recent Android command-line tools require Java 17.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '7.6'
+      - uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ''
+      - name: Install Android SDK and NDK
+        run: |
+          printf 'y\n%.0s' {1..100} | sdkmanager --licenses > /dev/null
+          sdkmanager 'platforms;android-29' 'platforms;android-33' 'build-tools;29.0.3' 'ndk;25.2.9519653'
+      - name: Diagnostics
+        run: |
+          java -version
+          sdkmanager --list_installed
+          ls app/src/main/jni
+      # AGP 7.4.2 and Gradle 7.6 run on JDK 11.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Test panel timestamps
+        run: |
+          mkdir -p "$RUNNER_TEMP/license-tests"
+          javac -d "$RUNNER_TEMP/license-tests" app/src/main/java/com/aide/imgui/LicenseTime.java tests/java/com/aide/imgui/LicenseTimeTest.java
+          java -cp "$RUNNER_TEMP/license-tests" com.aide.imgui.LicenseTimeTest
+      - name: Generate wrapper and build
+        shell: bash
+        run: |
+          set -o pipefail
+          report_failure() {
+            status=$?
+            if [ "$status" -ne 0 ] && [ -f "$RUNNER_TEMP/build.log" ]; then
+              msg=$(tail -c 3000 "$RUNNER_TEMP/build.log")
+              msg=${msg//%/%25}
+              msg=${msg//$'\n'/%0A}
+              msg=${msg//$'\r'/%0D}
+              echo "::error::$msg"
+            fi
+          }
+          trap report_failure EXIT
+          {
+            java -version
+            gradle wrapper --gradle-version 7.6
+            chmod +x gradlew
+            ./gradlew --no-daemon assembleDebug
+          } 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Report APK size
+        run: |
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            echo "::notice::APK $(basename "$apk"): $(stat -c %s "$apk") bytes"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mod-Void-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

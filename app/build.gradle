@@ -1,0 +1,36 @@
+apply plugin: 'com.android.application'
+
+android {
+    compileSdkVersion 33
+    ndkVersion "25.2.9519653"
+
+    // ndkBuild supplies libnative_imgui.so. Keep the tracked AIDE prebuilt in
+    // the repository, but do not package a second copy from jniLibs.
+    sourceSets.main.jniLibs.srcDirs = []
+
+    defaultConfig {
+        applicationId "com.aide.imgui"
+        minSdkVersion 21
+        targetSdkVersion 29
+        ndk { abiFilters 'arm64-v8a' }
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path 'src/main/jni/Android.mk'
+        }
+    }
+}
+
+dependencies {
+    implementation 'net.i2p.crypto:eddsa:0.3.0'
+}
