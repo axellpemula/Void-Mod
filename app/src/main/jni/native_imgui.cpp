@@ -231,6 +231,36 @@ void SyncAutoAimField(void* tank) {
     }
 }
 
+// Tank.<DamageMultiplier>k__BackingField (dump.cs:9681, instance offset
+// 0x204) - same inlining hazard as auto-aim: some damage paths call the
+// getter, others read the field directly. While enabled the field holds
+// base x slider (base captured on first touch); on disable the captured
+// base is restored. The getter hook returns the same absolute product so
+// the two paths can never multiply twice.
+constexpr std::uintptr_t kTankDamageMultOffset = 0x204;
+std::atomic<void*> g_DamageSyncTank{nullptr};
+std::atomic<float> g_DamageSyncBase{1.0f};
+std::atomic<bool> g_DamageFieldWritten{false};
+
+void SyncDamageField(void* tank) {
+    if (!tank) return;
+    float* p = reinterpret_cast<float*>(static_cast<unsigned char*>(tank) +
+                                        kTankDamageMultOffset);
+    if (g_DamageMult.enabled.load(std::memory_order_relaxed)) {
+        if (g_DamageSyncTank.load(std::memory_order_relaxed) != tank) {
+            g_DamageSyncBase.store(*p, std::memory_order_relaxed);
+            g_DamageSyncTank.store(tank, std::memory_order_relaxed);
+        }
+        *p = g_DamageSyncBase.load(std::memory_order_relaxed) *
+             g_DamageMult.value.load(std::memory_order_relaxed);
+        g_DamageFieldWritten.store(true, std::memory_order_relaxed);
+    } else if (g_DamageFieldWritten.exchange(false, std::memory_order_relaxed)) {
+        if (g_DamageSyncTank.load(std::memory_order_relaxed) == tank)
+            *p = g_DamageSyncBase.load(std::memory_order_relaxed);
+        g_DamageSyncTank.store(nullptr, std::memory_order_relaxed);
+    }
+}
+
 // Player HP: TankHealth.get_HealthPoints (dump.cs:34971, gap 36 -> hook).
 int HookTankHealthHP(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
@@ -247,7 +277,10 @@ int HookTankHP(void* instance, const void* method) {
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHPTankShadow));
     if (!original) return 0;
     bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer) {
+        SyncAutoAimField(instance);
+        SyncDamageField(instance);
+    }
     if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
@@ -269,7 +302,10 @@ int HookTankMaxHP(void* instance, const void* method) {
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPTankShadow));
     if (!original) return 0;
     bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer) {
+        SyncAutoAimField(instance);
+        SyncDamageField(instance);
+    }
     if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
@@ -291,8 +327,15 @@ float HookTankDamage(void* instance, const void* method) {
     using Original = float (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_DamageMult));
     if (!original) return 0.0f;
-    if (instance && g_DamageMult.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
-        return original(instance, method) * g_DamageMult.value.load(std::memory_order_relaxed);
+    if (instance && CallIsPlayerTank(instance)) {
+        // Apply or restore the backing field first so getter callers and
+        // inlined field readers observe the same absolute value (base x
+        // slider) - never original() x slider, which would compound.
+        SyncDamageField(instance);
+        if (g_DamageMult.enabled.load(std::memory_order_relaxed))
+            return g_DamageSyncBase.load(std::memory_order_relaxed) *
+                   g_DamageMult.value.load(std::memory_order_relaxed);
+    }
     return original(instance, method);
 }
 
@@ -315,7 +358,10 @@ bool HookAutoAim(void* instance, const void* method) {
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoAim));
     if (!original) return false;
     bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer) {
+        SyncAutoAimField(instance);
+        SyncDamageField(instance);
+    }
     if (isPlayer && g_AutoAim.enabled.load(std::memory_order_relaxed))
         return true;
     return original(instance, method);
@@ -327,7 +373,10 @@ bool HookReadyShot(void* instance, const void* method) {
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_ReadyShot));
     if (!original) return false;
     bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer) {
+        SyncAutoAimField(instance);
+        SyncDamageField(instance);
+    }
     if (isPlayer && g_ReadyShot.enabled.load(std::memory_order_relaxed))
         return true;
     return original(instance, method);
@@ -394,7 +443,10 @@ float HookShotSpeed(void* instance, const void* method) {
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_ShotSpeed));
     if (!original) return 0.0f;
     bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer) {
+        SyncAutoAimField(instance);
+        SyncDamageField(instance);
+    }
     if (isPlayer && g_ShotSpeed.enabled.load(std::memory_order_relaxed))
         return original(instance, method) * g_ShotSpeed.value.load(std::memory_order_relaxed);
     return original(instance, method);
@@ -541,7 +593,10 @@ bool HookIsPlayerTankProbe(void* instance, const void* method) {
     bool isPlayer = original(instance, method);
     // The game is querying this exact instance right now, so it is safe to
     // keep the auto-aim backing field in sync here (live object only).
-    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer) {
+        SyncAutoAimField(instance);
+        SyncDamageField(instance);
+    }
     return isPlayer;
 }
 

@@ -245,6 +245,68 @@ Verifikasi: `tests/test_dump_features.py` **25/25** (target, gap ≥16,
 offset 0x212, harness, auto-save, plus cakupan retry/sentinel/`installed`);
 `git diff --check` tetap bersih.
 
+## Perbaikan rilis 4 (laporan bug pengguna: auto-save key + Damage)
+
+### 1. Auto-save key tidak berfungsi
+
+Tiga kelemahan nyata di `LicenseClient.java`:
+
+1. **Penulisan async (`apply()`)** - key bisa hilang kalau proses game
+   di-kill tepat setelah login sebelum flush ke disk.
+2. **Tap Login dibuang diam-diam** saat auto-login masih berjalan
+   (`if (inFlight) return;`) - pengguna menekan Login, tidak terjadi
+   apa-apa, lalu mengira key tidak tersimpan.
+3. **Auto-login yang ditolak "definitif" menghapus key tersimpan** -
+   respons 4xx apa pun ber-body JSON (gangguan infra, redeploy) dianggap
+   penolakan final dan `clearSavedKey()` dipanggil - launch berikutnya
+   harus login ulang.
+
+Perbaikan:
+
+- `commit()` sinkron untuk `saveKey`/`clearSavedKey` (+ logcat
+  sukses/gagal); key sudah di disk sebelum UI melapor sukses.
+- `pendingLogin`: tap selama request berjalan membatalkannya
+  (`generation++`) dan mengirim key tepat setelah request selesai -
+  tidak pernah hilang.
+- Key tersimpan hanya dihapus saat `key_expired` atau penolakan key yang
+  baru diketik pengguna (`userTyped`); auto-login/refresh yang kena
+  gangguan infra mempertahankannya.
+- Logcat tag `VoidMod`: auto-login start, transient, rejected, antrean -
+  tanpa pernah mencatat materi key.
+
+### 2. Damage "kadang-kadang"
+
+Dua akar masalah:
+
+1. **Instalasi hook** (bug ke-6, rilis 3) - pasangan rapat
+   `0x52AD6B4` (Damage) <-> `0x52AD6C4` (ShotSpeed) hanya bisa dipasang
+   lewat veneer near dan bisa gagal sementara saat boot; sudah ditangani
+   sentinel + retry.
+2. **Getter di-inline il2cpp** - `Tank.<DamageMultiplier>` (dump.cs:9681,
+   offset 0x204) dibaca langsung oleh sebagian jalur damage tanpa
+   memanggil getter, sehingga hook getter tidak menjangkau jalur itu
+   (pola yang sama persis dengan auto-aim 0x212).
+
+Perbaikan: `SyncDamageField` menulis field di setiap situs hook Tank
+yang hidup (6 titik + di dalam `HookTankDamage`), menangkap base pada
+sentuhan pertama, menerapkan `base x slider`, dan mengembalikan base
+saat toggle dimatikan. `HookTankDamage` mengembalikan produk absolut
+yang sama - hanya dikali sekali, bukan `original x slider` yang akan
+menggandakan dengan field yang sudah disinkronkan.
+
+### 3. Shots & Shot Speed (penjelasan fitur)
+
+- **Shots** = `LegacyWeaponLoadoutSlotState.get_AvailableShotsCount`
+  (dump.cs:68672, field `0x1C` dump.cs:68660): jumlah peluru tersisa
+  pada slot senjata di loadout. Toggle mengembalikan 999 - amunisi slot
+  hampir tak terbatas selama match.
+- **Shot Speed** = `Tank.get_WeaponMaxSpeed` (dump.cs:9808, property
+  dump.cs:9702): kecepatan maksimum proyektil senjata. Slider x1-x10
+  mengalikan kecepatan itu - peluru lebih cepat, lintasan lebih datar.
+
+Verifikasi: `tests/test_dump_features.py` **27/27** (harness field-sync
+Damage, cakupan auto-save, wiring); `git diff --check` bersih.
+
 ## Sisa risiko
 
 - **R1 - Belum diuji di perangkat.** Semua verifikasi bersifat static/harness. Uji perangkat wajib sebelum klaim bekerja (langkah di bawah).
@@ -256,6 +318,7 @@ offset 0x212, harness, auto-save, plus cakupan retry/sentinel/`installed`);
 - **R7 - Patch `Free Chest`/`No Ads`** adalah return konstan/ret di fungsi target; kalau game memakai jalur SDK yang tidak melewati gate (mis. module ads yang dipanggil langsung tanpa `CanShowAd`), sebagian iklan bisa lolos (tidak crash). No Ads kini menutup 14 titik (policy/manager/SDK/banner) sehingga sisa risiko menyusut.
 - **R9 - Keyboard input ImGui** memakai dialog EditText + IME; retry + focus-listener sudah dipasang, tapi kalau perangkat menolak IME tetap butuh logcat filter `VoidMod` (lihat log `IME refused to show`).
 - **R10 - Auto Aim** kini menulis field `Tank` offset 0x212 (setara cheat bawaan game `SetPlayerAutoAim`); kalau aim-assist game membaca state lain yang belum terpetakan, efeknya perlu iterasi lagi - laporkan hasil di langkah uji 6.
+- **R12 - Enemy Damage.** `LevelManager.get_EnemyDamageMultiplier` (dump.cs:5975) tidak punya field backing terverifikasi di kelasnya (kandidat `LevelStarter.EnemyDamageMultiplier` dump.cs:64870 beda objek) - kalau getter ini juga di-inline di sebagian jalur, toggle Enemy Damage bisa tetap intermittent setelah retry; penanganannya butuh bukti method body yang tidak tersedia di dump.
 - **R8 - PvP.** Semua fitur ditandai client-only; state server (saldo, XP, giliran, damage hasil hitung ulang server) menang. Gunakan akun uji, bukan akun utama.
 
 ## Langkah uji perangkat
