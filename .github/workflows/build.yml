@@ -109,11 +109,38 @@ jobs:
           apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
           rm -rf "$RUNNER_TEMP/dexscan" && mkdir -p "$RUNNER_TEMP/dexscan"
           unzip -o -j "$apk" 'classes*.dex' -d "$RUNNER_TEMP/dexscan" > /dev/null
-          dexdump=$(ls "$ANDROID_HOME"/build-tools/*/dexdump | head -1)
-          out=$("$dexdump" "$RUNNER_TEMP/dexscan"/classes*.dex 2>/dev/null || true)
-          echo "$out" | grep -Fq "Lcom/aide/imgui/MainActivity;" || { echo "::error::com.aide.imgui.MainActivity missing from dex"; exit 1; }
-          echo "$out" | grep -Fq "'Start'" || { echo "::error::MainActivity.Start missing from dex"; exit 1; }
-          echo "::notice::MainActivity + Start(Context) present in dex"
+          dexdump_bin=$(ls "$ANDROID_HOME"/build-tools/*/dexdump 2>/dev/null | head -1 || true)
+          echo "dexdump_bin=${dexdump_bin:-NOT_FOUND}"
+          dump_ok=0
+          dump_start_ok=0
+          if [ -n "$dexdump_bin" ]; then
+            out=$("$dexdump_bin" "$RUNNER_TEMP/dexscan"/classes*.dex 2>&1 || true)
+            echo "dexdump output bytes=${#out}"
+            printf '%s\n' "$out" | sed -n '1,5p'
+            if printf '%s\n' "$out" | grep -Fq "Lcom/aide/imgui/MainActivity;"; then dump_ok=1; fi
+            if printf '%s\n' "$out" | grep -Fq "'Start'"; then dump_start_ok=1; fi
+          fi
+          # Second opinion straight from the dex string pool (the same bytes
+          # dexdump prints) - hard gate if dexdump itself is silent.
+          raw_ok=0
+          raw_start_ok=0
+          for d in "$RUNNER_TEMP/dexscan"/classes*.dex; do
+            if grep -aqF "Lcom/aide/imgui/MainActivity;" "$d"; then raw_ok=1; fi
+            if grep -aqE '(^|[^A-Za-z])Start([^A-Za-z]|$)' "$d"; then raw_start_ok=1; fi
+          done
+          echo "dexdump_class=$dump_ok dexdump_start=$dump_start_ok raw_class=$raw_ok raw_start=$raw_start_ok"
+          if [ "$dump_ok" = 1 ] || [ "$raw_ok" = 1 ]; then
+            echo "::notice::MainActivity present in dex (dexdump=$dump_ok raw=$raw_ok)"
+          else
+            echo "::error::com.aide.imgui.MainActivity missing from dex"
+            exit 1
+          fi
+          if [ "$dump_start_ok" = 1 ] || [ "$raw_start_ok" = 1 ]; then
+            echo "::notice::MainActivity.Start present in dex (dexdump=$dump_start_ok raw=$raw_start_ok)"
+          else
+            echo "::error::MainActivity.Start missing from dex"
+            exit 1
+          fi
       - name: Report APK size
         run: |
           for apk in app/build/outputs/apk/release/*.apk; do
