@@ -17,10 +17,32 @@ android {
         versionName "1.0"
     }
 
+    // Release signing comes from CI secrets (KEYSTORE_BASE64/KEYSTORE_PASSWORD/
+    // KEY_ALIAS/KEY_PASSWORD). Without them the release build stays unsigned;
+    // the merge job signs the final game APK with the same keystore.
+    signingConfigs {
+        release {
+            def keystoreBase64 = System.getenv("KEYSTORE_BASE64")
+            if (keystoreBase64 != null && !keystoreBase64.isEmpty()) {
+                storeFile = file("${buildDir}/release.keystore")
+                storeFile.bytes = keystoreBase64.decodeBase64()
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Fase 4: full R8 minify + resource shrink + obfuscation.
+            minifyEnabled true
+            shrinkResources true
+            debuggable false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv("KEYSTORE_BASE64") != null && !System.getenv("KEYSTORE_BASE64").isEmpty()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

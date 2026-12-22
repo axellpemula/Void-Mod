@@ -14,16 +14,14 @@
         android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
 
+        <!-- No MAIN/LAUNCHER intent-filter: the merged game APK must not show a
+             second icon. The game's own launcher activity calls
+             MainActivity.Start(Context) from smali after onCreate. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
-            android:windowSoftInputMode="stateHidden|adjustNothing">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:windowSoftInputMode="stateHidden|adjustNothing" />
     </application>
 
 </manifest>

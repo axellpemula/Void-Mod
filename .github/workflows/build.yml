@@ -1,4 +1,4 @@
-name: Android debug build
+name: Android release build
 
 on:
   workflow_dispatch:
@@ -13,10 +13,12 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Check dump targets and menu labels
+      - name: Whitespace check
+        run: git diff --check
+      - name: Check dump targets, menu labels and license wiring
         run: python3 tests/test_dump_features.py
       # Recent Android command-line tools require Java 17.
       - uses: actions/setup-java@v4
@@ -49,7 +51,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/license-tests"
           javac -d "$RUNNER_TEMP/license-tests" app/src/main/java/com/aide/imgui/LicenseTime.java tests/java/com/aide/imgui/LicenseTimeTest.java
           java -cp "$RUNNER_TEMP/license-tests" com.aide.imgui.LicenseTimeTest
-      - name: Generate wrapper and build
+      - name: Generate wrapper and build release
         shell: bash
         run: |
           set -o pipefail
@@ -68,16 +70,225 @@ jobs:
             java -version
             gradle wrapper --gradle-version 7.6
             chmod +x gradlew
-            ./gradlew --no-daemon assembleDebug
+            # Signing is applied only when KEYSTORE_BASE64 etc. are present.
+            ./gradlew --no-daemon assembleRelease
           } 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: License assertion - fail if any secret string reached classes.dex
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "Scanning $apk"
+          rm -rf "$RUNNER_TEMP/dexscan" && mkdir -p "$RUNNER_TEMP/dexscan"
+          unzip -o -j "$apk" 'classes*.dex' -d "$RUNNER_TEMP/dexscan" > /dev/null
+          bad=""
+          for pat in 'xlooppanelid.vercel.app' '/api/validate' 'MCowBQYDK2Vw' 'tankstars' 'LicenseClient'; do
+            if strings "$RUNNER_TEMP/dexscan"/*.dex | grep -Fq -- "$pat"; then
+              bad="$bad [$pat]"
+            fi
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::License material leaked into classes.dex:$bad"
+            exit 1
+          fi
+          echo "::notice::License dex gate OK - no endpoint, /api/validate, MCow prefix, slug or LicenseClient string in dex"
+      - name: Verify MainActivity survives R8 (dexdump)
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          rm -rf "$RUNNER_TEMP/dexscan" && mkdir -p "$RUNNER_TEMP/dexscan"
+          unzip -o -j "$apk" 'classes*.dex' -d "$RUNNER_TEMP/dexscan" > /dev/null
+          dexdump=$(ls "$ANDROID_HOME"/build-tools/*/dexdump | head -1)
+          out=$("$dexdump" "$RUNNER_TEMP/dexscan"/classes*.dex 2>/dev/null || true)
+          echo "$out" | grep -Fq "Lcom/aide/imgui/MainActivity;" || { echo "::error::com.aide.imgui.MainActivity missing from dex"; exit 1; }
+          echo "$out" | grep -Fq "'Start'" || { echo "::error::MainActivity.Start missing from dex"; exit 1; }
+          echo "::notice::MainActivity + Start(Context) present in dex"
       - name: Report APK size
         run: |
-          for apk in app/build/outputs/apk/debug/*.apk; do
+          for apk in app/build/outputs/apk/release/*.apk; do
             echo "::notice::APK $(basename "$apk"): $(stat -c %s "$apk") bytes"
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: Mod-Void-debug-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: Mod-Void-release-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
           retention-days: 14
+
+  merge:
+    # Merging the mod into the real game APK needs BASE_APK_URL + keystore
+    # secrets and is only safe to run on demand.
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      BASE_APK_URL: ${{ secrets.BASE_APK_URL }}
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download mod build
+        uses: actions/download-artifact@v4
+        with:
+          name: Mod-Void-release-${{ github.run_number }}
+          path: mod-out
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ''
+      - name: Install build-tools (aapt, zipalign, apksigner)
+        run: |
+          printf 'y\n%.0s' {1..100} | sdkmanager --licenses > /dev/null
+          sdkmanager 'build-tools;29.0.3'
+      - name: Merge mod into game APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          report_failure() {
+            status=$?
+            if [ "$status" -ne 0 ] && [ -f "$RUNNER_TEMP/merge.log" ]; then
+              msg=$(tail -c 3000 "$RUNNER_TEMP/merge.log")
+              msg=${msg//%/%25}
+              msg=${msg//$'\n'/%0A}
+              msg=${msg//$'\r'/%0D)
+              echo "::error::$msg"
+            fi
+          }
+          trap report_failure EXIT
+          {
+            set -x
+            if [ -z "${BASE_APK_URL:-}" ]; then
+              echo "::error::BASE_APK_URL secret is empty - cannot download the base game APK"
+              exit 1
+            fi
+            if [ -z "${KEYSTORE_BASE64:-}" ]; then
+              echo "::error::KEYSTORE_BASE64 secret is empty - final APK cannot be signed"
+              exit 1
+            fi
+
+            # --- Phase 0 audit + STOP gate on the real base APK ---
+            curl -sSfL --retry 3 -o base.apk "$BASE_APK_URL"
+            echo "::notice::Base APK downloaded: $(stat -c %s base.apk) bytes"
+            echo "== ABI list =="
+            unzip -l base.apk | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u
+            if ! unzip -l base.apk | grep -q 'lib/arm64-v8a/libil2cpp.so'; then
+              echo "::error::STOP: base APK has no lib/arm64-v8a/libil2cpp.so - the arm64 engine cannot be used. A separate arm32 (Dobby) port would be required; refusing to ship an APK that would crash."
+              exit 1
+            fi
+            echo "== Launcher activity =="
+            "$ANDROID_HOME"/build-tools/29.0.3/aapt dump badging base.apk | grep launchable-activity || true
+            echo "== Dex count =="
+            unzip -l base.apk | grep -cE ' classes[0-9]*\.dex$' || true
+            echo "== Unity version (best effort from libil2cpp.so strings) =="
+            unzip -p base.apk lib/arm64-v8a/libil2cpp.so > "$RUNNER_TEMP/libil2cpp.so"
+            strings "$RUNNER_TEMP/libil2cpp.so" | grep -E '^20[0-9]{2}\.[0-9]+\.[0-9]+[a-z][0-9]+$' | head -1 || echo "(not found)"
+            echo "== il2cpp metadata exports (informational; this port does not depend on them) =="
+            nm -D --defined-only "$RUNNER_TEMP/libil2cpp.so" | grep -E 'il2cpp_(object_get_class|class_get_name|class_get_namespace|domain_get)$' || echo "(some exports absent)"
+            echo "il2cpp export count: $(nm -D --defined-only "$RUNNER_TEMP/libil2cpp.so" | grep -c ' il2cpp_' || true)"
+
+            # --- apktool 2.9.3 pinned with checksum ---
+            curl -sSfL --retry 3 -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar
+            echo "7956eb04194300ce0d0a84ad18771eebc94b89fb8d1ddcce8ea4c056818646f4  apktool.jar" | sha256sum -c -
+            test "$(stat -c %s apktool.jar)" -eq 23254968
+
+            # --- Decode, patch launcher onCreate, rebuild ---
+            java -jar apktool.jar d -f base.apk -o base_src
+            python3 - <<'PYEOF'
+          import glob, re, sys
+          xml = open('base_src/AndroidManifest.xml', encoding='utf-8').read()
+          pkg_m = re.search(r'package="([^"]+)"', xml)
+          if not pkg_m:
+              sys.exit('manifest package not found')
+          pkg = pkg_m.group(1)
+          name = None
+          for m in re.finditer(r'<(activity|activity-alias)\b([^>]*)>(.*?)</\1>', xml, re.S):
+              body = m.group(0)
+              if 'android.intent.action.MAIN' in body and 'android.intent.category.LAUNCHER' in body:
+                  if m.group(1) == 'activity-alias':
+                      t = re.search(r'android:targetActivity="([^"]+)"', m.group(2))
+                      name = t.group(1) if t else None
+                  else:
+                      n = re.search(r'android:name="([^"]+)"', m.group(2))
+                      name = n.group(1) if n else None
+                  break
+          if not name:
+              sys.exit('launcher activity not found in decoded manifest')
+          if name.startswith('.'):
+              name = pkg + name
+          elif '.' not in name:
+              name = pkg + '.' + name
+          smali_rel = name.replace('.', '/') + '.smali'
+          candidates = glob.glob('base_src/smali*/' + smali_rel)
+          if not candidates:
+              sys.exit('smali file not found for ' + name)
+          src = candidates[0]
+          text = open(src, encoding='utf-8').read()
+          mm = re.search(r'(\.method[^\n]*onCreate\(Landroid/os/Bundle;\)V.*?\.end method)', text, re.S)
+          if not mm:
+              sys.exit('onCreate method not found in ' + src)
+          block = mm.group(1)
+          inject = '    invoke-static {p0}, Lcom/aide/imgui/MainActivity;->Start(Landroid/content/Context;)V\n'
+          if re.search(r'^[ \t]*invoke-super[^\n]*onCreate[^\n]*$', block, re.M):
+              block2 = re.sub(r'^([ \t]*invoke-super[^\n]*onCreate[^\n]*\n)', r'\1' + inject, block, count=1, flags=re.M)
+          elif re.search(r'^[ \t]*\.locals[^\n]*$', block, re.M):
+              block2 = re.sub(r'^([ \t]*\.locals[^\n]*\n)', r'\1' + inject, block, count=1, flags=re.M)
+          else:
+              sys.exit('no insertion point in onCreate of ' + src)
+          if block2 == block:
+              sys.exit('injection failed in ' + src)
+          open(src, 'w', encoding='utf-8').write(text.replace(block, block2, 1))
+          print('patched launcher onCreate -> MainActivity.Start:', src)
+          PYEOF
+            java -jar apktool.jar b base_src -o rebuilt.apk \
+              || java -jar apktool.jar b base_src -o rebuilt.apk --use-aapt1
+
+            # --- Inject mod dex at the next free index + libnative_imgui.so ---
+            mod_apk=$(ls mod-out/*.apk | head -1)
+            echo "Mod APK: $mod_apk"
+            existing=$(unzip -l rebuilt.apk | awk '{print $4}' | grep -cE '^classes[0-9]*\.dex$' || true)
+            echo "Existing dex count: $existing"
+            mkdir -p moddex
+            unzip -o -j "$mod_apk" 'classes*.dex' -d moddex > /dev/null
+            i=1
+            for f in moddex/classes*.dex; do
+              idx=$((existing + i))
+              name="classes${idx}.dex"
+              cp "$f" "$name"
+              zip -q -j rebuilt.apk "$name"
+              rm -f "$name"
+              echo "Injected mod dex as $name"
+              i=$((i + 1))
+            done
+            mkdir -p inject/lib/arm64-v8a
+            unzip -o -j "$mod_apk" 'lib/arm64-v8a/libnative_imgui.so' -d inject/lib/arm64-v8a > /dev/null
+            (cd inject && zip -q -X ../rebuilt.apk lib/arm64-v8a/libnative_imgui.so)
+            echo "Injected lib/arm64-v8a/libnative_imgui.so"
+
+            # --- Align + sign + verify ---
+            "$ANDROID_HOME"/build-tools/29.0.3/zipalign -f -p 4 rebuilt.apk aligned.apk
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            "$ANDROID_HOME"/build-tools/29.0.3/apksigner sign \
+              --ks "$RUNNER_TEMP/release.jks" \
+              --ks-pass "pass:$KEYSTORE_PASSWORD" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASSWORD" \
+              --out final.apk aligned.apk
+            "$ANDROID_HOME"/build-tools/29.0.3/apksigner verify --print-certs final.apk
+            echo "::notice::Final merged APK signed and verified"
+          } 2>&1 | tee "$RUNNER_TEMP/merge.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TankStars-Mod-final-${{ github.run_number }}
+          path: final.apk
+          if-no-files-found: error
+          retention-days: 30

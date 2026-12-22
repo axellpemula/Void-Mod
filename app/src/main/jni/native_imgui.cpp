@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <deque>
 #include <string>
 #include <vector>
@@ -28,6 +29,10 @@
 #include "Includes/Macros.h"
 #include "KittyMemory/KittyMemory.h"
 #include "KittyMemory/MemoryPatch.h"
+
+// Registered in JNI_OnLoad; defined in LicenseNative.cpp. Holds every license
+// literal behind AY_OBFUSCATE so none of them can reach classes.dex.
+int RegisterLicenseNatives(JNIEnv* env);
 
 namespace {
 
@@ -60,14 +65,19 @@ double g_LicenseDeadline = 0;
 
 // Patch state is accessed under g_ContextMutex by the render and setup threads.
 ImVec4 g_ClearColor = ImVec4(0.15f, 0.17f, 0.18f, 1.00f);
+
+// Tank Stars patches (constant returns, every RVA gap >= 16 bytes verified
+// against dump.cs - see docs/sweep-report.md for the line references).
 struct My_Patches {
-    MemoryPatch JumpLimit;
-    MemoryPatch NoLowerCollision;
-    MemoryPatch NoCornerCollision;
+    // dump.cs:6707 ProposalManager.get_IsTimerChestAvailable -> return true
+    MemoryPatch TimerChestAvailable;
+    // dump.cs:6718 ProposalManager.get_TimerChestTimeNeed -> return 0
+    MemoryPatch TimerChestTimeNeed;
+    // dump.cs:51771 AdvertisingAccessPolicy.get_CanShowInterstitial -> false
+    MemoryPatch NoInterstitial;
 } hexPatches;
-bool isJumpLimit = false;
-bool isNoLowerCollision = false;
-bool isNoCornerCollision = false;
+bool isFreeChest = false;
+bool isNoAds = false;
 bool g_PatchesReady = false;
 
 // Hook callbacks can run on game threads while the render thread edits controls.
@@ -81,41 +91,61 @@ template <typename T> struct ValueHook {
     bool available = false; // protected by g_ContextMutex
     explicit ValueHook(T initial) : value(initial) {}
 };
-ValueHook<float> g_Speed(2.0f), g_Gravity(-10.0f), g_JumpHeight(10.0f);
-ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f), g_RollDuration(0.5f);
-ValueHook<float> g_PowerDuration(120.0f), g_Distance(1000.0f);
-ValueHook<float> g_MagnetTime(120.0f), g_JetpackTime(120.0f), g_SneakerTime(120.0f);
-ValueHook<float> g_BoardTime(120.0f), g_ScoreBoostTime(120.0f), g_DoubleScoreTime(120.0f);
-ValueHook<float> g_JetpackSpeed(100.0f);
-using ObjectGetClass = void* (*)(void*);
-using ClassGetText = const char* (*)(void*);
-ObjectGetClass g_ObjectGetClass = nullptr;
-ClassGetText g_ClassGetName = nullptr;
-ClassGetText g_ClassGetNamespace = nullptr;
-ValueHook<int> g_ScoreMultiplier(50);
-ValueHook<int> g_WalletReadHook(0);
-using SetWalletCurrency = void (*)(void*, int, int, int64_t, const void*);
-SetWalletCurrency g_SetWalletCurrency = nullptr;
-std::atomic<int> g_QueuedCoins{-1}, g_QueuedKeys{-1};
-thread_local bool g_ApplyingWallet = false;
-int g_NewCoins = 9999, g_NewKeys = 99;
-ValueHook<bool> g_ActivePowerUpdate(false), g_MovementUpdate(false);
-ValueHook<bool> g_FreeCurrencyPurchase(true);
-using CloneCurrency = void* (*)(void*, const void*);
-CloneCurrency g_CloneCurrency = nullptr;
-ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_InterstitialHelper(true), g_AutoRevive(true);
-using ReviveWithKeys = void (*)(void*, const void*);
-ReviveWithKeys g_ReviveWithKeys = nullptr;
-ValueHook<int> g_MissionBoost(10);
-ValueHook<float> g_TimeScale(0.5f);
-using GetTimeScale = float (*)(int, const void*);
-using ChangeTimeScale = void (*)(int, float, float, const void*);
-GetTimeScale g_GetTimeScale = nullptr;
-ChangeTimeScale g_ChangeTimeScale = nullptr;
-// TimeScaleController.Update owns these values on the game thread.
-bool g_TimeScaleApplied = false;
-float g_PreviousDebugScale = 1.0f;
-float g_LastDebugScale = 1.0f;
+
+// ---------------------------------------------------------------------------
+// Tank Stars feature states. Technique per target follows the dump.cs RVA gap:
+// gap < 16 bytes -> hook (patch would clobber the next prolog), gap >= 16 ->
+// patch for constant returns. Player gating uses TankHealth._isPlayerTank
+// (field offset 0x44, dump.cs:34947) and the captured Tank.get_IsPlayerTank
+// trampoline (dump.cs:9938) - field offsets are never mixed with RVAs.
+// ---------------------------------------------------------------------------
+
+// Player page ---------------------------------------------------------------
+ValueHook<int> g_TankHP(5000);            // dump.cs:34971 TankHealth.get_HealthPoints
+ValueHook<int> g_TankHPTankShadow(5000);  // dump.cs:9866 Tank.get_HealthPoints
+ValueHook<int> g_TankMaxHPShadow(5000);   // dump.cs:34989 TankHealth.get_MaxHealthPoints
+ValueHook<int> g_TankMaxHPTankShadow(5000); // dump.cs:9863 Tank.get_MaxHealthPoints
+ValueHook<bool> g_ApplyHit(false);        // dump.cs:35005 TankHealth.ApplyHit
+ValueHook<bool> g_PlayerTankProbe(false); // dump.cs:9938 capture, never enabled
+ValueHook<float> g_DamageMult(1.0f);      // dump.cs:9801 Tank.get_DamageMultiplier
+ValueHook<float> g_EnemyDamage(1.0f);     // dump.cs:5975 LevelManager enemy damage
+
+// Weapon page ---------------------------------------------------------------
+ValueHook<bool> g_AutoAim(false);         // dump.cs:9976
+ValueHook<bool> g_ReadyShot(false);       // dump.cs:9929
+ValueHook<bool> g_CooldownTurns(false);   // dump.cs:77369 (UI-bound primary)
+ValueHook<bool> g_CooldownStart(false);   // dump.cs:77366 shadow
+ValueHook<bool> g_RemainingCooldown(false); // dump.cs:68174 shadow
+ValueHook<bool> g_CooldownFinished(false);  // dump.cs:68181 shadow
+ValueHook<int> g_Shots(999);              // dump.cs:68672
+ValueHook<float> g_ShotSpeed(1.0f);       // dump.cs:9808
+
+// Match page ----------------------------------------------------------------
+ValueHook<float> g_TurnRemaining(60.0f);  // dump.cs:67561 (UI-bound primary)
+ValueHook<float> g_CurrentTimer(60.0f);   // dump.cs:67661 shadow
+ValueHook<float> g_TimerDuration(60.0f);  // dump.cs:74229 shadow
+ValueHook<bool> g_NoWind(false);          // dump.cs:65295 (UI-bound primary)
+ValueHook<float> g_WindPhysics(0.0f);     // dump.cs:12239 shadow
+ValueHook<float> g_WindContext(0.0f);     // dump.cs:74484 shadow
+ValueHook<float> g_BotAccuracySvc(0.0f);  // dump.cs:71104 (UI-bound primary)
+ValueHook<float> g_BotAccuracyData(0.0f); // dump.cs:71893 shadow (struct)
+
+// Economy page --------------------------------------------------------------
+// Wallet writes use direct CoinsWallet/GemsWallet.ChangeCurrency pointers
+// (dump.cs:42805 / 42859) - setters are never hooked. ChangeCurrency is
+// treated as a delta(amount) adjustment consistent with Spend()/Add();
+// the assumption is documented in docs/sweep-report.md.
+typedef void (*CoinsChangeFn)(void* instance, int amount, const void* method);
+typedef void (*GemsChangeFn)(void* instance, int amount, const void* method);
+CoinsChangeFn g_CoinsChange = nullptr;
+GemsChangeFn g_GemsChange = nullptr;
+std::atomic<int> g_QueuedCoins{-1}, g_QueuedGems{-1};
+thread_local bool g_ApplyingCoins = false;
+thread_local bool g_ApplyingGems = false;
+int g_NewCoins = 9999, g_NewGems = 99;
+ValueHook<int> g_WalletCoinsHook(0); // dump.cs:42802 CoinsWallet.Get
+ValueHook<int> g_WalletGemsHook(0);  // dump.cs:42856 GemsWallet.Get
+ValueHook<int> g_XpBoost(10);        // dump.cs:116197 ChangeExperience
 
 template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
     void* original = state.original.load(std::memory_order_acquire);
@@ -135,218 +165,324 @@ template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const
         return state.value.load(std::memory_order_relaxed);
     return reinterpret_cast<Original>(original)(instance, method);
 }
-#define VALUE_CALLBACK(name, type, slot) \
-    type name(void* instance, const void* method) { return CallValueHook(slot, instance, method); }
-VALUE_CALLBACK(HookSpeed, float, g_Speed)
-VALUE_CALLBACK(HookGravity, float, g_Gravity)
-VALUE_CALLBACK(HookJumpHeight, float, g_JumpHeight)
-VALUE_CALLBACK(HookLaneDuration, float, g_LaneDuration)
-VALUE_CALLBACK(HookAirJumpHeight, float, g_AirJumpHeight)
-VALUE_CALLBACK(HookDiveSpeed, float, g_DiveSpeed)
-VALUE_CALLBACK(HookRollDuration, float, g_RollDuration)
-VALUE_CALLBACK(HookScoreMultiplier, int, g_ScoreMultiplier)
-VALUE_CALLBACK(HookDistance, float, g_Distance)
-VALUE_CALLBACK(HookJetpackSpeed, float, g_JetpackSpeed)
-#undef VALUE_CALLBACK
 
-// PowerConfig.GetDuration(int level), not the parameterless Power.GetDuration.
-// Specific config overrides take priority over the existing all-powers toggle.
-ValueHook<float>* FindPowerDurationOverride(void* instance) {
-    if (!instance || !g_ObjectGetClass || !g_ClassGetName || !g_ClassGetNamespace) return nullptr;
-    void* klass = g_ObjectGetClass(instance);
-    if (!klass) return nullptr;
-    const char* name = g_ClassGetName(klass);
-    const char* namespaze = g_ClassGetNamespace(klass);
-    if (!name || !namespaze || strcmp(namespaze, "SYBO.RunnerCore.Powers") != 0) return nullptr;
-    if (strcmp(name, "PowerConfigMagnet") == 0) return &g_MagnetTime;
-    if (strcmp(name, "PowerConfigJetpack") == 0) return &g_JetpackTime;
-    if (strcmp(name, "PowerConfigSuperSneaker") == 0) return &g_SneakerTime;
-    if (strcmp(name, "PowerConfigDefaultBoard") == 0) return &g_BoardTime;
-    if (strcmp(name, "PowerConfigScoreBooster") == 0) return &g_ScoreBoostTime;
-    if (strcmp(name, "PowerConfigDoubleScore") == 0) return &g_DoubleScoreTime;
-    return nullptr;
+// TankHealth._isPlayerTank instance field (dump.cs:34947, offset 0x44).
+// Field offset, not an RVA - verified from the TankHealth class body.
+constexpr std::uintptr_t kTankHealthIsPlayerTankOffset = 0x44;
+
+// Gate a TankHealth instance to the local player's tank.
+bool IsPlayerHealth(void* instance) {
+    if (!instance) return false;
+    std::uint8_t flag = 0;
+    std::memcpy(&flag, static_cast<unsigned char*>(instance) + kTankHealthIsPlayerTankOffset, 1);
+    return flag != 0;
 }
 
-float HookPowerDuration(void* instance, int level, const void* method) {
-    using Original = float (*)(void*, int, const void*);
-    void* original = GetHookOriginal(g_PowerDuration);
+// Gate a Tank instance through the captured get_IsPlayerTank trampoline.
+bool CallIsPlayerTank(void* instance) {
+    if (!instance) return false;
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(g_PlayerTankProbe.original.load(std::memory_order_acquire));
+    if (!original) return false;
+    return original(instance, nullptr);
+}
+
+// Player HP: TankHealth.get_HealthPoints (dump.cs:34971, gap 36 -> hook).
+int HookTankHealthHP(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHP));
+    if (!original) return 0;
+    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
+        return g_TankHP.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Player HP: Tank.get_HealthPoints (dump.cs:9866, gap 24 -> hook).
+int HookTankHP(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHPTankShadow));
+    if (!original) return 0;
+    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+        return g_TankHP.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Player max HP: TankHealth.get_MaxHealthPoints (dump.cs:34989, gap 8 -> hook).
+int HookTankHealthMaxHP(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPShadow));
+    if (!original) return 0;
+    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
+        return g_TankHP.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Player max HP: Tank.get_MaxHealthPoints (dump.cs:9863, gap 24 -> hook).
+int HookTankMaxHP(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPTankShadow));
+    if (!original) return 0;
+    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+        return g_TankHP.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// No Damage: TankHealth.ApplyHit (dump.cs:35005, gap 320 -> hook; damage
+// intake is zeroed only for the local player's tank).
+int HookApplyHit(void* instance, int damage, void* damageInfo, const void* method) {
+    using Original = int (*)(void*, int, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ApplyHit));
+    if (!original) return 0;
+    if (instance && g_ApplyHit.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
+        damage = 0;
+    return original(instance, damage, damageInfo, method);
+}
+
+// Damage: Tank.get_DamageMultiplier (dump.cs:9801, gap 8 -> hook).
+float HookTankDamage(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_DamageMult));
     if (!original) return 0.0f;
-    ValueHook<float>* specific = FindPowerDurationOverride(instance);
-    if (specific && specific->enabled.load(std::memory_order_relaxed))
-        return specific->value.load(std::memory_order_relaxed);
-    if (instance && g_PowerDuration.enabled.load(std::memory_order_relaxed))
-        return g_PowerDuration.value.load(std::memory_order_relaxed);
-    return reinterpret_cast<Original>(original)(instance, level, method);
+    if (instance && g_DamageMult.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+        return original(instance, method) * g_DamageMult.value.load(std::memory_order_relaxed);
+    return original(instance, method);
 }
 
-// Temporarily override cached movement fields during the game's movement step.
-void HookMovementUpdate(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MovementUpdate));
-    if (!original) return;
-    if (!instance) { original(instance, method); return; }
-    void* abilities = nullptr;
-    memcpy(&abilities, static_cast<unsigned char*>(instance) + 0xB0, sizeof(abilities));
-    if (!abilities) { original(instance, method); return; }
-    auto* p = static_cast<unsigned char*>(abilities);
-    const bool speed = g_Speed.enabled.load(std::memory_order_relaxed);
-    const bool gravity = g_Gravity.enabled.load(std::memory_order_relaxed);
-    const float requestedSpeed = g_Speed.value.load(std::memory_order_relaxed);
-    const float requestedGravity = g_Gravity.value.load(std::memory_order_relaxed);
-    float savedSpeed = 0, savedGravity = 0, after = 0;
-    if (speed) { memcpy(&savedSpeed, p + 0x78, 4); memcpy(p + 0x78, &requestedSpeed, 4); }
-    if (gravity) { memcpy(&savedGravity, p + 0x7C, 4); memcpy(p + 0x7C, &requestedGravity, 4); }
-    original(instance, method);
-    if (speed) { memcpy(&after, p + 0x78, 4); if (after == requestedSpeed) memcpy(p + 0x78, &savedSpeed, 4); }
-    if (gravity) { memcpy(&after, p + 0x7C, 4); if (after == requestedGravity) memcpy(p + 0x7C, &savedGravity, 4); }
+// Enemy damage: LevelManager.get_EnemyDamageMultiplier (dump.cs:5975,
+// gap 24 -> hook; manager-wide, no per-instance gate needed).
+float HookEnemyDamage(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_EnemyDamage));
+    if (!original) return 0.0f;
+    if (instance && g_EnemyDamage.enabled.load(std::memory_order_relaxed))
+        return original(instance, method) * g_EnemyDamage.value.load(std::memory_order_relaxed);
+    return original(instance, method);
 }
 
-// Temporarily expose the requested duration to the normal active-power update.
-// The saved duration is restored after the call unless the game changed it.
-void HookActivePowerUpdate(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ActivePowerUpdate));
-    if (!original) return;
-    if (!instance) { original(instance, method); return; }
-    auto* p = static_cast<unsigned char*>(instance);
-    int status = 0;
-    void* config = nullptr;
-    memcpy(&status, p + 0x80, sizeof(status));
-    if (status != 1) { original(instance, method); return; }
-    memcpy(&config, p + 0x78, sizeof(config));
-    ValueHook<float>* specific = FindPowerDurationOverride(config);
-    ValueHook<float>* selected = nullptr;
-    if (specific && specific->enabled.load(std::memory_order_relaxed)) selected = specific;
-    else if (g_PowerDuration.enabled.load(std::memory_order_relaxed)) selected = &g_PowerDuration;
-    if (!selected) { original(instance, method); return; }
-    float saved = 0, after = 0;
-    const float desired = selected->value.load(std::memory_order_relaxed);
-    memcpy(&saved, p + 0x3C, sizeof(saved));
-    memcpy(p + 0x3C, &desired, sizeof(desired));
-    original(instance, method);
-    memcpy(&after, p + 0x3C, sizeof(after));
-    if (after == desired) memcpy(p + 0x3C, &saved, sizeof(saved));
-}
-
-// WalletModel.GetCurrency(CurrencyType): process queued writes, then return the real balance.
-int HookWalletCurrency(void* instance, int type, const void* method) {
-    using Original = int (*)(void*, int, const void*);
-    void* original = GetHookOriginal(g_WalletReadHook);
-    if (!original) return 0;
-    // Process each request on the thread invoking the live WalletModel getter.
-    // Never keep a managed object pointer across calls or scene transitions.
-    if (instance && g_SetWalletCurrency && !g_ApplyingWallet && (type == 1 || type == 2)) {
-        auto& pending = type == 1 ? g_QueuedCoins : g_QueuedKeys;
-        int value = pending.exchange(-1, std::memory_order_acq_rel);
-        if (value >= 0) {
-            g_ApplyingWallet = true;
-            g_SetWalletCurrency(instance, type, value, 0, nullptr);
-            g_ApplyingWallet = false;
-        }
-    }
-    return reinterpret_cast<Original>(original)(instance, type, method);
-}
-
-// Only the synchronous in-game currency purchase path is touched. Never mutate
-// the shared ProductData price: pass a separate Currency clone with zero value.
-void* HookPurchaseWithCurrency(void* instance, void* product, void* cost, const void* method) {
-    using Original = void* (*)(void*, void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FreeCurrencyPurchase));
-    if (!original) return nullptr;
-    if (!instance || !product || !cost || !g_CloneCurrency ||
-        !g_FreeCurrencyPurchase.enabled.load(std::memory_order_relaxed))
-        return original(instance, product, cost, method);
-    int type = 0;
-    memcpy(&type, static_cast<unsigned char*>(cost) + 0x10, sizeof(type));
-    // Do not reinterpret IAP, ad, or other payment types as free.
-    if (type != 1 && type != 2) return original(instance, product, cost, method);
-    void* clone = g_CloneCurrency(cost, nullptr);
-    if (!clone || clone == cost) return original(instance, product, cost, method);
-    int zero = 0;
-    memcpy(static_cast<unsigned char*>(clone) + 0x14, &zero, sizeof(zero));
-    return original(instance, product, clone, method);
-}
-
-// Override only the cost query; the normal revive flow still handles state.
-int HookReviveCost(void* instance, float runTime, const void* method) {
-    using Original = int (*)(void*, float, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FreeRevive));
-    if (!original) return 0;
-    if (instance && g_FreeRevive.enabled.load(std::memory_order_relaxed)) return 0;
-    return original(instance, runTime, method);
-}
-
-// Run the game's own key-revive action after the base screen has prepared.
-// It remains subject to the game's normal key availability and state checks.
-void HookReviveScreenPrepare(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoRevive));
-    if (!original) return;
-    original(instance, method);
-    if (instance && g_AutoRevive.enabled.load(std::memory_order_relaxed))
-        g_ReviveWithKeys(instance, nullptr);
-}
-
-// Apply a bounded multiplier only to positive additive objective progress.
-// Set/reset and ChangeIfHigher events keep their original semantics.
-void HookMissionProgress(void* instance, void* objective, int mode, int value, const void* method) {
-    using Original = void (*)(void*, void*, int, int, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MissionBoost));
-    if (!original) return;
-    if (instance && objective && mode == 0 && value > 0 &&
-        g_MissionBoost.enabled.load(std::memory_order_relaxed)) {
-        int multiplier = std::min(1000, std::max(1, g_MissionBoost.value.load(std::memory_order_relaxed)));
-        value = value > INT_MAX / multiplier ? INT_MAX : value * multiplier;
-    }
-    original(instance, objective, mode, value, method);
-}
-
-// Skip the placement check for interstitials only, not rewarded ads.
-bool HookInterstitialCheck(void* instance, void* placement, const void* method) {
-    using Original = bool (*)(void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_SkipInterstitial));
+// Auto Aim: Tank.get_IsCheatAutoAimEnabled (dump.cs:9976, gap 8 -> hook).
+bool HookAutoAim(void* instance, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoAim));
     if (!original) return false;
-    if (instance && placement && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
-    return original(instance, placement, method);
+    if (instance && g_AutoAim.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+        return true;
+    return original(instance, method);
 }
 
-// Also suppress the higher-level interstitial helper, leaving rewarded ads alone.
-bool HookTryShowInterstitial(void* instance, int location, const void* method) {
-    using Original = bool (*)(void*, int, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_InterstitialHelper));
+// Ready Shot: Tank.get_IsReadyForShot (dump.cs:9929, gap 8 -> hook).
+bool HookReadyShot(void* instance, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ReadyShot));
     if (!original) return false;
-    if (instance && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
-    return original(instance, location, method);
+    if (instance && g_ReadyShot.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+        return true;
+    return original(instance, method);
 }
 
-// Apply the game's Debug key from its own update thread. Other time-scale keys,
-// including pause, remain under the game's control.
-void HookTimeScaleUpdate(float delta, const void* method) {
-    using Original = void (*)(float, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TimeScale));
-    if (!original) return;
-    original(delta, method);
-    const bool enabled = g_TimeScale.enabled.load(std::memory_order_relaxed);
-    constexpr int debugKey = 4; // TimeScaleKey.Debug
-    if (enabled) {
-        const float requested = g_TimeScale.value.load(std::memory_order_relaxed);
-        const float current = g_GetTimeScale(debugKey, nullptr);
-        if (!g_TimeScaleApplied) {
-            g_PreviousDebugScale = current;
-            g_TimeScaleApplied = true;
-            g_LastDebugScale = -1.0f;
-        } else if (current != g_LastDebugScale) {
-            // Preserve a newer debug-key value set by the game or another tool.
-            g_PreviousDebugScale = current;
+// No Cooldown: WeaponMatchRules.get_CooldownTurns (dump.cs:77369, gap 8 ->
+// hook; returns int - 0 turns of cooldown). WeaponMatchRules is a struct;
+// `this` is a struct pointer that is never dereferenced here.
+int HookCooldownTurns(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CooldownTurns));
+    if (!original) return 0;
+    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
+        return 0;
+    return original(instance, method);
+}
+
+// No Cooldown shadow: WeaponMatchRules.get_StartCooldownTurns (dump.cs:77366).
+int HookCooldownStart(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CooldownStart));
+    if (!original) return 0;
+    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
+        return 0;
+    return original(instance, method);
+}
+
+// No Cooldown shadow: ProgressiveWeaponLoadoutSlotState.get_RemainingCooldownTurns
+// (dump.cs:68174).
+int HookRemainingCooldown(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_RemainingCooldown));
+    if (!original) return 0;
+    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
+        return 0;
+    return original(instance, method);
+}
+
+// No Cooldown shadow: ProgressiveWeaponLoadoutSlotState.get_IsCooldownFinished
+// (dump.cs:68181).
+bool HookCooldownFinished(void* instance, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CooldownFinished));
+    if (!original) return false;
+    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
+        return true;
+    return original(instance, method);
+}
+
+// Shots: LegacyWeaponLoadoutSlotState.get_AvailableShotsCount (dump.cs:68672,
+// gap 8 -> hook).
+int HookShots(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_Shots));
+    if (!original) return 0;
+    if (instance && g_Shots.enabled.load(std::memory_order_relaxed))
+        return g_Shots.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Shot Speed: Tank.get_WeaponMaxSpeed (dump.cs:9808, gap 60 -> hook).
+float HookShotSpeed(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ShotSpeed));
+    if (!original) return 0.0f;
+    if (instance && g_ShotSpeed.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+        return original(instance, method) * g_ShotSpeed.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Turn Time: ArenaLevelTimer.get_RemainingTurnTime (dump.cs:67561, gap 28).
+float HookTurnRemaining(void* instance, const void* method) {
+    return CallValueHook(g_TurnRemaining, instance, method);
+}
+
+// Turn Time shadow: LevelTimer.get_CurrentTimerTime (dump.cs:67661).
+float HookCurrentTimer(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CurrentTimer));
+    if (!original) return 0.0f;
+    if (instance && g_TurnRemaining.enabled.load(std::memory_order_relaxed))
+        return g_TurnRemaining.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Turn Time shadow: CommonLevelSettings.get_TimerDuration (dump.cs:74229).
+float HookTimerDuration(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TimerDuration));
+    if (!original) return 0.0f;
+    if (instance && g_TurnRemaining.enabled.load(std::memory_order_relaxed))
+        return g_TurnRemaining.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// No Wind: LevelWeatherManager.get_WindVelocity (dump.cs:65295, gap 48).
+float HookWindWeather(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_NoWind));
+    if (!original) return 0.0f;
+    if (instance && g_NoWind.enabled.load(std::memory_order_relaxed))
+        return 0.0f;
+    return original(instance, method);
+}
+
+// No Wind shadow: MovementsPhysics.get_WindVelocity (dump.cs:12239).
+float HookWindPhysics(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WindPhysics));
+    if (!original) return 0.0f;
+    if (instance && g_NoWind.enabled.load(std::memory_order_relaxed))
+        return 0.0f;
+    return original(instance, method);
+}
+
+// No Wind shadow: LevelContext.get_WindVelocity (dump.cs:74484).
+float HookWindContext(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WindContext));
+    if (!original) return 0.0f;
+    if (instance && g_NoWind.enabled.load(std::memory_order_relaxed))
+        return 0.0f;
+    return original(instance, method);
+}
+
+// Bot Accuracy: AccuracyDynamicDifficultyService.get_CurrentBotAccuracy
+// (dump.cs:71104, gap 20 -> hook).
+float HookBotAccuracy(void* instance, const void* method) {
+    return CallValueHook(g_BotAccuracySvc, instance, method);
+}
+
+// Bot Accuracy shadow: DynamicDifficultyData.get_CurrentBotAccuracy
+// (dump.cs:71893; struct instance pointer, never dereferenced).
+float HookBotAccuracyData(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_BotAccuracyData));
+    if (!original) return 0.0f;
+    if (instance && g_BotAccuracySvc.enabled.load(std::memory_order_relaxed))
+        return g_BotAccuracySvc.value.load(std::memory_order_relaxed);
+    return original(instance, method);
+}
+
+// Set Coins: CoinsWallet.Get (dump.cs:42802, gap 120). When a target balance
+// is queued, write the delta through the direct ChangeCurrency pointer and
+// re-read the real balance. thread_local guard prevents recursion if the
+// setter reads the getter back.
+int HookWalletCoinsGet(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WalletCoinsHook));
+    if (!original) return 0;
+    if (instance && g_CoinsChange && !g_ApplyingCoins) {
+        int target = g_QueuedCoins.exchange(-1, std::memory_order_acq_rel);
+        if (target >= 0) {
+            int current = original(instance, method);
+            int delta = target - current;
+            if (delta != 0) {
+                g_ApplyingCoins = true;
+                g_CoinsChange(instance, delta, nullptr);
+                g_ApplyingCoins = false;
+                return original(instance, method);
+            }
+            return current;
         }
-        if (requested != current) {
-            g_ChangeTimeScale(debugKey, requested, 0.0f, nullptr);
-        }
-        g_LastDebugScale = requested;
-    } else if (g_TimeScaleApplied) {
-        g_ChangeTimeScale(debugKey, g_PreviousDebugScale, 0.0f, nullptr);
-        g_TimeScaleApplied = false;
     }
+    return original(instance, method);
+}
+
+// Set Gems: GemsWallet.Get (dump.cs:42856, gap 120) - same queue pattern.
+int HookWalletGemsGet(void* instance, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WalletGemsHook));
+    if (!original) return 0;
+    if (instance && g_GemsChange && !g_ApplyingGems) {
+        int target = g_QueuedGems.exchange(-1, std::memory_order_acq_rel);
+        if (target >= 0) {
+            int current = original(instance, method);
+            int delta = target - current;
+            if (delta != 0) {
+                g_ApplyingGems = true;
+                g_GemsChange(instance, delta, nullptr);
+                g_ApplyingGems = false;
+                return original(instance, method);
+            }
+            return current;
+        }
+    }
+    return original(instance, method);
+}
+
+// XP Boost: UserProgressionService.ChangeExperience (dump.cs:116197,
+// gap 728 -> hook). Positive deltas are multiplied; penalties pass through.
+void HookChangeExperience(void* instance, int delta, const void* method) {
+    using Original = void (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_XpBoost));
+    if (!original) return;
+    if (instance && delta > 0 && g_XpBoost.enabled.load(std::memory_order_relaxed)) {
+        int multiplier = std::min(1000, std::max(1, g_XpBoost.value.load(std::memory_order_relaxed)));
+        delta = delta > INT_MAX / multiplier ? INT_MAX : delta * multiplier;
+    }
+    original(instance, delta, method);
+}
+
+// Player gate capture: Tank.get_IsPlayerTank (dump.cs:9938, gap 124). Pure
+// passthrough - only its trampoline is consumed by the Tank hooks above.
+bool HookIsPlayerTankProbe(void* instance, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_PlayerTankProbe));
+    if (!original) return false;
+    return original(instance, method);
 }
 
 // Do not read an RVA outside a readable executable libil2cpp mapping. This is
@@ -468,6 +604,34 @@ void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
     ImGui::EndDisabled();
 }
 
+// One toggle flips a group of related patches together (Free Chest applies or
+// restores both single-instruction patches as a unit and rolls back on error).
+void PatchGroupCheckbox(const char* label, bool* enabled, MemoryPatch** patches, int count) {
+    bool ready = g_PatchesReady;
+    for (int i = 0; i < count; ++i) {
+        if (!patches[i] || !patches[i]->isValid()) ready = false;
+    }
+    ImGui::BeginDisabled(!ready);
+    if (ToggleRow(label, enabled)) {
+        bool ok = true;
+        for (int i = 0; i < count; ++i)
+            ok = (*enabled ? patches[i]->Modify() : patches[i]->Restore()) && ok;
+        if (!ok) {
+            for (int i = 0; i < count; ++i)
+                if (patches[i]->isValid()) patches[i]->Restore();
+            *enabled = false;
+            LOGE("Failed to toggle patch group: %s", label);
+        }
+        for (int i = 0; i < count; ++i) {
+            if (patches[i] && patches[i]->isValid()) {
+                char* begin = reinterpret_cast<char*>(patches[i]->get_TargetAddress());
+                __builtin___clear_cache(begin, begin + patches[i]->get_PatchSize());
+            }
+        }
+    }
+    ImGui::EndDisabled();
+}
+
 // Navigation is deliberately drawn as a compact rail rather than a stack of
 // open headers. Standard buttons preserve keyboard/controller navigation.
 bool NavigationItem(const char* label, bool selected, float width) {
@@ -506,31 +670,55 @@ double GetMonotonicTimeSeconds() {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-
-
-
-// Called under g_ContextMutex whenever authorization is lost.
+// Called under g_ContextMutex whenever authorization is lost. Resets every
+// feature flag and restores every patch - no cheat may survive a lost license.
 void DisableLicensedFeatures() {
-    g_Speed.enabled = false; g_Gravity.enabled = false; g_JumpHeight.enabled = false;
-    g_LaneDuration.enabled = false; g_AirJumpHeight.enabled = false; g_DiveSpeed.enabled = false;
-    g_RollDuration.enabled = false; g_PowerDuration.enabled = false; g_Distance.enabled = false;
-    g_MagnetTime.enabled = false; g_JetpackTime.enabled = false; g_SneakerTime.enabled = false;
-    g_BoardTime.enabled = false; g_ScoreBoostTime.enabled = false; g_DoubleScoreTime.enabled = false;
-    g_JetpackSpeed.enabled = false; g_ScoreMultiplier.enabled = false;
-    g_FreeCurrencyPurchase.enabled = false; g_FreeRevive.enabled = false; g_AutoRevive.enabled = false;
-    g_SkipInterstitial.enabled = false; g_MissionBoost.enabled = false; g_TimeScale.enabled = false;
-    g_QueuedCoins.store(-1); g_QueuedKeys.store(-1);
+    // Player
+    g_TankHP.enabled = false;
+    g_TankHPTankShadow.enabled = false;
+    g_TankMaxHPShadow.enabled = false;
+    g_TankMaxHPTankShadow.enabled = false;
+    g_ApplyHit.enabled = false;
+    g_PlayerTankProbe.enabled = false;
+    g_DamageMult.enabled = false;
+    g_EnemyDamage.enabled = false;
+    // Weapon
+    g_AutoAim.enabled = false;
+    g_ReadyShot.enabled = false;
+    g_CooldownTurns.enabled = false;
+    g_CooldownStart.enabled = false;
+    g_RemainingCooldown.enabled = false;
+    g_CooldownFinished.enabled = false;
+    g_Shots.enabled = false;
+    g_ShotSpeed.enabled = false;
+    // Match
+    g_TurnRemaining.enabled = false;
+    g_CurrentTimer.enabled = false;
+    g_TimerDuration.enabled = false;
+    g_NoWind.enabled = false;
+    g_WindPhysics.enabled = false;
+    g_WindContext.enabled = false;
+    g_BotAccuracySvc.enabled = false;
+    g_BotAccuracyData.enabled = false;
+    // Economy
+    g_QueuedCoins.store(-1, std::memory_order_release);
+    g_QueuedGems.store(-1, std::memory_order_release);
+    g_WalletCoinsHook.enabled = false;
+    g_WalletGemsHook.enabled = false;
+    g_XpBoost.enabled = false;
+    // Restore every patch (Free Chest group + No Ads).
     struct PatchState { bool* on; MemoryPatch* patch; };
-    PatchState patches[] = {{&isJumpLimit, &hexPatches.JumpLimit},
-                            {&isNoLowerCollision, &hexPatches.NoLowerCollision},
-                            {&isNoCornerCollision, &hexPatches.NoCornerCollision}};
+    PatchState patches[] = {{&isFreeChest, &hexPatches.TimerChestAvailable},
+                            {&isFreeChest, &hexPatches.TimerChestTimeNeed},
+                            {&isNoAds, &hexPatches.NoInterstitial}};
     for (auto& p : patches) {
         if (*p.on && p.patch->isValid() && p.patch->Restore()) {
             char* begin = reinterpret_cast<char*>(p.patch->get_TargetAddress());
             __builtin___clear_cache(begin, begin + p.patch->get_PatchSize());
-            *p.on = false;
         }
     }
+    isFreeChest = false;
+    isNoAds = false;
 }
 
 // Compact, draggable launcher. The split-V emblem is drawn as vectors so it
@@ -668,8 +856,9 @@ void RenderUI() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    static const char* const pages[] = {"Player", "Economy", "Power-ups", "Game Flow", "Misc"};
-    static const char* const details[] = {"Gerakan dan kontrol", "Pembelian dan saldo", "Durasi dan kecepatan", "Revive dan progres", "Lainnya"};
+    static const char* const pages[] = {"Player", "Weapon", "Match", "Economy", "Misc"};
+    static const char* const details[] = {"Ketahanan dan serangan", "Tembakan dan senjata",
+                                         "Waktu dan cuaca", "Saldo dan progres", "Lainnya"};
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const bool compact = availableWidth < 265.0f * g_Scale;
     const float railWidth = 87.0f * g_Scale;
@@ -694,21 +883,30 @@ void RenderUI() {
     ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
     ImGui::TextDisabled("%s", details[g_SelectedPage]);
     ImGui::Spacing();
+    // Player page: survivability and damage output.
     if (g_SelectedPage == 0) {
-        PatchCheckbox("Jump No Limit", &isJumpLimit, hexPatches.JumpLimit);
-        PatchCheckbox("No Low Collision", &isNoLowerCollision, hexPatches.NoLowerCollision);
-        PatchCheckbox("No Corner Collision", &isNoCornerCollision, hexPatches.NoCornerCollision);
-        FloatHookControl("Speed", "##speed", g_Speed, 0.1f, 5.0f);
-        FloatHookControl("Gravity", "##gravity", g_Gravity, -100.0f, -0.1f);
-        FloatHookControl("Jump Height", "##jumpheight", g_JumpHeight, 0.1f, 50.0f);
-        FloatHookControl("Lane Time", "##lane", g_LaneDuration, 0.02f, 1.0f);
-        FloatHookControl("Air Jump", "##airjump", g_AirJumpHeight, 0.1f, 50.0f);
-        FloatHookControl("Dive Speed", "##dive", g_DiveSpeed, 0.1f, 100.0f);
-        FloatHookControl("Roll Duration", "##roll", g_RollDuration, 0.05f, 5.0f);
+        IntHookControl("Tank HP", "##tankhp", g_TankHP);
+        BoolHookControl("No Damage", g_ApplyHit);
+        FloatHookControl("Damage", "##damage", g_DamageMult, 1.0f, 10.0f);
+        FloatHookControl("Enemy Damage", "##enemydamage", g_EnemyDamage, 0.0f, 5.0f);
     }
+    // Weapon page: aim assist, readiness, cooldowns, shot budget, velocity.
     if (g_SelectedPage == 1) {
-        BoolHookControl("Free Purchase", g_FreeCurrencyPurchase);
-        ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletReadHook.available);
+        BoolHookControl("Auto Aim", g_AutoAim);
+        BoolHookControl("Ready Shot", g_ReadyShot);
+        BoolHookControl("No Cooldown", g_CooldownTurns);
+        IntHookControl("Shots", "##shots", g_Shots);
+        FloatHookControl("Shot Speed", "##shotspeed", g_ShotSpeed, 1.0f, 10.0f);
+    }
+    // Match page: turn timer, wind, bot accuracy.
+    if (g_SelectedPage == 2) {
+        FloatHookControl("Turn Time", "##turntime", g_TurnRemaining, 10.0f, 600.0f);
+        BoolHookControl("No Wind", g_NoWind);
+        FloatHookControl("Bot Accuracy", "##botaccuracy", g_BotAccuracySvc, 0.0f, 1.0f);
+    }
+    // Economy page: wallet set (queued), free chest, XP boost.
+    if (g_SelectedPage == 3) {
+        ImGui::BeginDisabled(!g_CoinsChange || !g_WalletCoinsHook.available);
         ImGui::Spacing();
         ImGui::TextUnformatted("Coins");
         ImGui::SetNextItemWidth(-1.0f);
@@ -716,40 +914,28 @@ void RenderUI() {
         g_NewCoins = std::max(0, g_NewCoins);
         if (ImGui::Button("Set##coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
         ImGui::Spacing();
-        ImGui::TextUnformatted("Keys");
+        ImGui::TextUnformatted("Gems");
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputInt("##keys-to-set", &g_NewKeys);
-        g_NewKeys = std::max(0, g_NewKeys);
-        if (ImGui::Button("Set##keys")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
-        if (g_QueuedCoins.load() >= 0 || g_QueuedKeys.load() >= 0) {
+        ImGui::InputInt("##gems-to-set", &g_NewGems);
+        g_NewGems = std::max(0, g_NewGems);
+        if (ImGui::Button("Set##gems")) g_QueuedGems.store(g_NewGems, std::memory_order_release);
+        if (g_QueuedCoins.load() >= 0 || g_QueuedGems.load() >= 0) {
             ImGui::TextUnformatted("Waiting for wallet read");
             if (ImGui::Button("Cancel Pending")) {
                 g_QueuedCoins.store(-1, std::memory_order_release);
-                g_QueuedKeys.store(-1, std::memory_order_release);
+                g_QueuedGems.store(-1, std::memory_order_release);
             }
         }
         ImGui::EndDisabled();
+        ImGui::Spacing();
+        MemoryPatch* chestPatches[2] = {&hexPatches.TimerChestAvailable,
+                                        &hexPatches.TimerChestTimeNeed};
+        PatchGroupCheckbox("Free Chest", &isFreeChest, chestPatches, 2);
+        IntHookControl("XP Boost", "##xpboost", g_XpBoost);
     }
-    if (g_SelectedPage == 2) {
-        FloatHookControl("Power Duration", "##powerduration", g_PowerDuration, 1.0f, 600.0f);
-        FloatHookControl("Magnet Time", "##magnettime", g_MagnetTime, 1.0f, 600.0f);
-        FloatHookControl("Jetpack Time", "##jetpacktime", g_JetpackTime, 1.0f, 600.0f);
-        FloatHookControl("Sneakers Time", "##sneakertime", g_SneakerTime, 1.0f, 600.0f);
-        FloatHookControl("Board Time", "##boardtime", g_BoardTime, 1.0f, 600.0f);
-        FloatHookControl("Score Boost Time", "##scoreboosttime", g_ScoreBoostTime, 1.0f, 600.0f);
-        FloatHookControl("2x Score Time", "##doublescoretime", g_DoubleScoreTime, 1.0f, 600.0f);
-        FloatHookControl("Jetpack Speed", "##jetpackspeed", g_JetpackSpeed, 1.0f, 300.0f);
-    }
-    if (g_SelectedPage == 3) {
-        BoolHookControl("Free Revive", g_FreeRevive);
-        BoolHookControl("Auto Revive", g_AutoRevive);
-        IntHookControl("Mission Boost", "##missionboost", g_MissionBoost);
-        IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
-        FloatHookControl("Run Distance", "##distance", g_Distance, 0.0f, 100000.0f);
-        FloatHookControl("Time Scale", "##timescale", g_TimeScale, 0.1f, 2.0f);
-    }
+    // Misc page: ads (client-only interstitial gate).
     if (g_SelectedPage == 4) {
-        BoolHookControl("No Ads", g_SkipInterstitial);
+        PatchCheckbox("No Ads", &isNoAds, hexPatches.NoInterstitial);
         ImGui::TextDisabled("Iklan selingan");
     }
     ImGui::EndChild();
@@ -1142,62 +1328,99 @@ void* hack_thread(void*) {
         return nullptr;
     }
     // RVAs correspond to dump.cs; they are not portable across game builds.
+    // Every line comment below is the verified dump.cs line for that RVA.
     pthread_mutex_lock(&g_ContextMutex);
     if (!g_StopHackThread.load()) {
-        hexPatches.JumpLimit = MakePatch(0x1F49A80, "E0 E1 84 52 C0 03 5F D6");
-        hexPatches.NoLowerCollision = MakePatch(0x1F4BFDC, "20 00 80 52 C0 03 5F D6");
-        hexPatches.NoCornerCollision = MakePatch(0x1F4BBE8, "20 00 80 52 C0 03 5F D6");
-        InstallValueHook(g_MovementUpdate, 0x1F4A008, reinterpret_cast<void*>(HookMovementUpdate));
-        InstallValueHook(g_Speed, 0x1F4CEFC, reinterpret_cast<void*>(HookSpeed));
-        InstallValueHook(g_Gravity, 0x1F4CF0C, reinterpret_cast<void*>(HookGravity));
-        InstallValueHook(g_JumpHeight, 0x1F48694, reinterpret_cast<void*>(HookJumpHeight));
-        InstallValueHook(g_LaneDuration, 0x1F493E4, reinterpret_cast<void*>(HookLaneDuration));
-        InstallValueHook(g_AirJumpHeight, 0x1F48928, reinterpret_cast<void*>(HookAirJumpHeight));
-        InstallValueHook(g_DiveSpeed, 0x1F48E60, reinterpret_cast<void*>(HookDiveSpeed));
-        InstallValueHook(g_RollDuration, 0x1F4CF1C, reinterpret_cast<void*>(HookRollDuration));
-        const uintptr_t setWallet = getAbsoluteAddress("libil2cpp.so", 0x3DFA2D4);
-        if (IsExecutableTarget(setWallet, 4)) g_SetWalletCurrency = reinterpret_cast<SetWalletCurrency>(setWallet);
-        InstallValueHook(g_WalletReadHook, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
-        InstallValueHook(g_ScoreMultiplier, 0x1FBC188, reinterpret_cast<void*>(HookScoreMultiplier));
-        // Resolve metadata APIs only if exported by the loaded target. The
-        // general power control remains available when these are absent.
-        void* il2cpp = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
-        if (il2cpp) {
-            g_ObjectGetClass = reinterpret_cast<ObjectGetClass>(dlsym(il2cpp, "il2cpp_object_get_class"));
-            g_ClassGetName = reinterpret_cast<ClassGetText>(dlsym(il2cpp, "il2cpp_class_get_name"));
-            g_ClassGetNamespace = reinterpret_cast<ClassGetText>(dlsym(il2cpp, "il2cpp_class_get_namespace"));
-            dlclose(il2cpp);
-        }
-        InstallValueHook(g_PowerDuration, 0x1F346BC, reinterpret_cast<void*>(HookPowerDuration));
-        InstallValueHook(g_ActivePowerUpdate, 0x1F3526C, reinterpret_cast<void*>(HookActivePowerUpdate));
-        const bool canIdentifyPower = g_PowerDuration.available && g_ObjectGetClass && g_ClassGetName && g_ClassGetNamespace;
-        g_MagnetTime.available = g_JetpackTime.available = g_SneakerTime.available = canIdentifyPower;
-        g_BoardTime.available = g_ScoreBoostTime.available = g_DoubleScoreTime.available = canIdentifyPower;
-        InstallValueHook(g_JetpackSpeed, 0x1F4D418, reinterpret_cast<void*>(HookJetpackSpeed));
-        InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
-        // Currency.Clone is a managed allocation; resolve it before exposing the control.
-        const uintptr_t cloneCurrency = getAbsoluteAddress("libil2cpp.so", 0x3D9A550);
-        if (IsExecutableTarget(cloneCurrency, 4)) {
-            g_CloneCurrency = reinterpret_cast<CloneCurrency>(cloneCurrency);
-            InstallValueHook(g_FreeCurrencyPurchase, 0x250B69C, reinterpret_cast<void*>(HookPurchaseWithCurrency));
-        }
-        InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
-        const uintptr_t reviveWithKeys = getAbsoluteAddress("libil2cpp.so", 0x218034C);
-        if (IsExecutableTarget(reviveWithKeys, 4)) {
-            g_ReviveWithKeys = reinterpret_cast<ReviveWithKeys>(reviveWithKeys);
-            InstallValueHook(g_AutoRevive, 0x217F118, reinterpret_cast<void*>(HookReviveScreenPrepare));
-        }
-        InstallValueHook(g_MissionBoost, 0x246D408, reinterpret_cast<void*>(HookMissionProgress));
-        InstallValueHook(g_SkipInterstitial, 0x23814E4, reinterpret_cast<void*>(HookInterstitialCheck));
-        InstallValueHook(g_InterstitialHelper, 0x1FDC15C, reinterpret_cast<void*>(HookTryShowInterstitial));
-        g_SkipInterstitial.available = g_SkipInterstitial.available || g_InterstitialHelper.available;
-        const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);
-        const uintptr_t changeScale = getAbsoluteAddress("libil2cpp.so", 0x22D82B4);
-        if (IsExecutableTarget(getScale, 4) && IsExecutableTarget(changeScale, 4)) {
-            g_GetTimeScale = reinterpret_cast<GetTimeScale>(getScale);
-            g_ChangeTimeScale = reinterpret_cast<ChangeTimeScale>(changeScale);
-            InstallValueHook(g_TimeScale, 0x22D86A8, reinterpret_cast<void*>(HookTimeScaleUpdate));
-        }
+        // --- Player ---
+        // dump.cs:34971 TankHealth.get_HealthPoints (gap 36 -> hook)
+        InstallValueHook(g_TankHP, 0x50F19F4, reinterpret_cast<void*>(HookTankHealthHP));
+        // dump.cs:9866 Tank.get_HealthPoints (gap 24 -> hook)
+        InstallValueHook(g_TankHPTankShadow, 0x52AD870, reinterpret_cast<void*>(HookTankHP));
+        // dump.cs:34989 TankHealth.get_MaxHealthPoints (gap 8 -> hook)
+        InstallValueHook(g_TankMaxHPShadow, 0x50F542C, reinterpret_cast<void*>(HookTankHealthMaxHP));
+        // dump.cs:9863 Tank.get_MaxHealthPoints (gap 24 -> hook)
+        InstallValueHook(g_TankMaxHPTankShadow, 0x52AD858, reinterpret_cast<void*>(HookTankMaxHP));
+        // dump.cs:35005 TankHealth.ApplyHit (gap 320 -> hook)
+        InstallValueHook(g_ApplyHit, 0x50F54AC, reinterpret_cast<void*>(HookApplyHit));
+        // dump.cs:9938 Tank.get_IsPlayerTank (gap 124 -> passthrough capture)
+        InstallValueHook(g_PlayerTankProbe, 0x52ADCFC, reinterpret_cast<void*>(HookIsPlayerTankProbe));
+        // dump.cs:9801 Tank.get_DamageMultiplier (gap 8 -> hook)
+        InstallValueHook(g_DamageMult, 0x52AD6B4, reinterpret_cast<void*>(HookTankDamage));
+        // dump.cs:5975 LevelManager.get_EnemyDamageMultiplier (gap 24 -> hook)
+        InstallValueHook(g_EnemyDamage, 0x51B7C44, reinterpret_cast<void*>(HookEnemyDamage));
+        // --- Weapon ---
+        // dump.cs:9976 Tank.get_IsCheatAutoAimEnabled (gap 8 -> hook)
+        InstallValueHook(g_AutoAim, 0x52AF46C, reinterpret_cast<void*>(HookAutoAim));
+        // dump.cs:9929 Tank.get_IsReadyForShot (gap 8 -> hook)
+        InstallValueHook(g_ReadyShot, 0x52AF20C, reinterpret_cast<void*>(HookReadyShot));
+        // dump.cs:77369 WeaponMatchRules.get_CooldownTurns (gap 8 -> hook)
+        InstallValueHook(g_CooldownTurns, 0x5254A48, reinterpret_cast<void*>(HookCooldownTurns));
+        // dump.cs:77366 WeaponMatchRules.get_StartCooldownTurns (gap 8 -> hook)
+        InstallValueHook(g_CooldownStart, 0x5254A40, reinterpret_cast<void*>(HookCooldownStart));
+        // dump.cs:68174 ProgressiveWeaponLoadoutSlotState.get_RemainingCooldownTurns
+        InstallValueHook(g_RemainingCooldown, 0x520C08C, reinterpret_cast<void*>(HookRemainingCooldown));
+        // dump.cs:68181 ProgressiveWeaponLoadoutSlotState.get_IsCooldownFinished
+        InstallValueHook(g_CooldownFinished, 0x520C09C, reinterpret_cast<void*>(HookCooldownFinished));
+        // dump.cs:68672 LegacyWeaponLoadoutSlotState.get_AvailableShotsCount
+        InstallValueHook(g_Shots, 0x5210E30, reinterpret_cast<void*>(HookShots));
+        // dump.cs:9808 Tank.get_WeaponMaxSpeed (gap 60 -> hook)
+        InstallValueHook(g_ShotSpeed, 0x52AD6C4, reinterpret_cast<void*>(HookShotSpeed));
+        // --- Match ---
+        // dump.cs:67561 ArenaLevelTimer.get_RemainingTurnTime (gap 28 -> hook)
+        InstallValueHook(g_TurnRemaining, 0x520693C, reinterpret_cast<void*>(HookTurnRemaining));
+        // dump.cs:67661 LevelTimer.get_CurrentTimerTime (gap 8 -> hook)
+        InstallValueHook(g_CurrentTimer, 0x52079F8, reinterpret_cast<void*>(HookCurrentTimer));
+        // dump.cs:74229 CommonLevelSettings.get_TimerDuration (gap 8 -> hook)
+        InstallValueHook(g_TimerDuration, 0x5246734, reinterpret_cast<void*>(HookTimerDuration));
+        // dump.cs:65295 LevelWeatherManager.get_WindVelocity (gap 48 -> hook)
+        InstallValueHook(g_NoWind, 0x51F11DC, reinterpret_cast<void*>(HookWindWeather));
+        // dump.cs:12239 MovementsPhysics.get_WindVelocity (gap 8 -> hook)
+        InstallValueHook(g_WindPhysics, 0x539E554, reinterpret_cast<void*>(HookWindPhysics));
+        // dump.cs:74484 LevelContext.get_WindVelocity (gap 8 -> hook)
+        InstallValueHook(g_WindContext, 0x5246B10, reinterpret_cast<void*>(HookWindContext));
+        // dump.cs:71104 AccuracyDynamicDifficultyService.get_CurrentBotAccuracy
+        InstallValueHook(g_BotAccuracySvc, 0x522B76C, reinterpret_cast<void*>(HookBotAccuracy));
+        // dump.cs:71893 DynamicDifficultyData.get_CurrentBotAccuracy (struct)
+        InstallValueHook(g_BotAccuracyData, 0x52300D8, reinterpret_cast<void*>(HookBotAccuracyData));
+        // --- Economy ---
+        // dump.cs:42805 CoinsWallet.ChangeCurrency - direct call, never hooked
+        const uintptr_t coinsChange = getAbsoluteAddress("libil2cpp.so", 0x511DD64);
+        if (IsExecutableTarget(coinsChange, 4))
+            g_CoinsChange = reinterpret_cast<CoinsChangeFn>(coinsChange);
+        // dump.cs:42802 CoinsWallet.Get (gap 120 -> hook, queue drain)
+        InstallValueHook(g_WalletCoinsHook, 0x511DD98, reinterpret_cast<void*>(HookWalletCoinsGet));
+        // dump.cs:42859 GemsWallet.ChangeCurrency - direct call, never hooked
+        const uintptr_t gemsChange = getAbsoluteAddress("libil2cpp.so", 0x511E024);
+        if (IsExecutableTarget(gemsChange, 4))
+            g_GemsChange = reinterpret_cast<GemsChangeFn>(gemsChange);
+        // dump.cs:42856 GemsWallet.Get (gap 120 -> hook, queue drain)
+        InstallValueHook(g_WalletGemsHook, 0x511E058, reinterpret_cast<void*>(HookWalletGemsGet));
+        // dump.cs:116197 UserProgressionService.ChangeExperience (gap 728)
+        InstallValueHook(g_XpBoost, 0x53B13CC, reinterpret_cast<void*>(HookChangeExperience));
+        // --- Patches (constant returns, gaps >= 16) ---
+        // dump.cs:6707 get_IsTimerChestAvailable -> return true (gap 172)
+        hexPatches.TimerChestAvailable = MakePatch(0x51BB2D0, "20 00 80 52 C0 03 5F D6");
+        // dump.cs:6718 get_TimerChestTimeNeed -> return 0 (gap 280, TimeSpan)
+        hexPatches.TimerChestTimeNeed = MakePatch(0x51BB37C, "00 00 80 52 C0 03 5F D6");
+        // dump.cs:51771 get_CanShowInterstitial -> return false (gap 24)
+        hexPatches.NoInterstitial = MakePatch(0x516D750, "00 00 80 52 C0 03 5F D6");
+        // A toggle is available only when every hook it depends on installed:
+        // the four HP getters need the get_IsPlayerTank capture for the Tank
+        // instances; cooldown/turn/wind/accuracy shadows mirror their primary.
+        g_TankHP.available = g_TankHP.available && g_TankHPTankShadow.available &&
+                             g_TankMaxHPShadow.available && g_TankMaxHPTankShadow.available &&
+                             g_PlayerTankProbe.available;
+        g_CooldownTurns.available = g_CooldownTurns.available && g_CooldownStart.available &&
+                                    g_RemainingCooldown.available && g_CooldownFinished.available;
+        g_TurnRemaining.available = g_TurnRemaining.available && g_CurrentTimer.available &&
+                                    g_TimerDuration.available;
+        g_NoWind.available = g_NoWind.available && g_WindPhysics.available &&
+                             g_WindContext.available;
+        g_BotAccuracySvc.available = g_BotAccuracySvc.available && g_BotAccuracyData.available;
+        g_DamageMult.available = g_DamageMult.available && g_PlayerTankProbe.available;
+        g_AutoAim.available = g_AutoAim.available && g_PlayerTankProbe.available;
+        g_ReadyShot.available = g_ReadyShot.available && g_PlayerTankProbe.available;
+        g_ShotSpeed.available = g_ShotSpeed.available && g_PlayerTankProbe.available;
         g_PatchesReady = true;
     }
     pthread_mutex_unlock(&g_ContextMutex);
@@ -1208,8 +1431,18 @@ void* hack_thread(void*) {
 }
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
-    (void)vm;
     (void)reserved;
+
+    // Register the license config getter (LicenseNative.cpp) before any Java
+    // class can call it. LicenseClient.java reads endpoint/slug/version/key
+    // exclusively through this native, so none of them exist as dex strings.
+    JNIEnv* env = nullptr;
+    if (vm != nullptr && vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK &&
+        env != nullptr) {
+        if (RegisterLicenseNatives(env) != 0) {
+            LOGE("RegisterLicenseNatives failed - license login unavailable");
+        }
+    }
 
     pthread_t gameThread = 0;
     if (pthread_create(&gameThread, nullptr, hack_thread, nullptr) == 0) {

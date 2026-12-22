@@ -1,98 +1,181 @@
-# Inventaris dump dan batas verifikasi
+# Laporan Sweep - Void Mod untuk Tank Stars (com.playgendary.tanks)
 
-`dump.cs`: 1.007.058 baris; seluruh 51 potongan (50 × 20.000, terakhir 7.058) dipindai secara mekanis. Lima pencarian kata kunci menghasilkan 3.753, 61, 1.777, 634, dan 557 kecocokan. `dump.cs` mengandung dua byte NUL, sehingga pencarian dilakukan dengan `grep -a`.
+Repo: `axellpemula/Void-Mod`, branch `arena/019af3a5-void-mod`.
+Sumber kebenaran target: `dump.cs` (Il2CppDumper, 44 MB, 1.217.906 baris, Image 0 `Tanks.dll`, Assembly-CSharp = Image 107).
 
-`dump-inventory.tsv` adalah inventaris heuristik, bukan daftar fitur yang sudah diverifikasi: 26.721 baris kandidat dalam 5.502 pasangan assembly/kelas; banyak entri hanyalah field, properti, overload, kode pustaka, atau metode abstrak. Kolom RVA hanya perkiraan hasil ekstraksi dan harus diperiksa lagi pada dump sebelum digunakan. Nomor baris menunjuk signature/field. Field berupa offset instance, bukan RVA; tidak boleh diperlakukan sebagai alamat global.
+Aturan yang dipatuhi di seluruh dokumen ini:
 
-| Fitur | Kelas | Signature | RVA | Teknik | Baris |
-|---|---|---|---|---|---:|
-| Jump No Limit | CharacterMotorAbilities | public int get_JumpLimit() | 0x1F49A80 | patch arm64, restore | 11522 |
-| No Lower Collision | CharacterMotorAbilities | public bool get_NoLowerCollision() | 0x1F4BFDC | patch arm64, restore | 11534 |
-| No Corner Collision | CharacterMotorAbilities | public bool get_NoCornerCollision() | 0x1F4BBE8 | patch arm64, restore | 11537 |
-| Speed multiplier | CharacterMotorAbilities | public float get_SpeedMultiplier() | 0x1F4CEFC | hook / bypass | 11498 |
-| Gravity | CharacterMotorAbilities | public float get_Gravity() | 0x1F4CF0C | hook / bypass | 11509 |
-| Jump height | CharacterMotorAbilities | public float get_JumpHeight() | 0x1F48694 | hook / bypass | 11516 |
-| Lane duration | CharacterMotorAbilities | public float get_LaneChangeDuration() | 0x1F493E4 | hook / bypass | 11528 |
-| Air jump height | CharacterMotorAbilities | public float get_AirJumpHeight() | 0x1F48928 | hook / bypass | 11519 |
-| Dive speed | CharacterMotorAbilities | public float get_DiveSpeed() | 0x1F48E60 | hook / bypass | 11540 |
-| Roll duration | CharacterMotorAbilities | public float get_RollDuration() | 0x1F4CF1C | hook / bypass | 11543 |
-| Available run coins (dihapus) | RunSessionData | public int get_AvailableCoinsForUse() | 0x1FBD3B8 | tidak di-hook | 58937 |
-| Available run keys (dihapus) | RunSessionData | public int get_AvailableKeysForUse() | 0x1FBD3AC | tidak di-hook | 58934 |
-| Wallet write queue | WalletModel | public int GetCurrency(CurrencyType type) | 0x3DF9CAC | hook untuk antrean setter; meneruskan nilai asli | 698124 |
-| Score Multiplier | CoreRunMultiplier | public int get_TotalValue() | 0x1FBC188 | hook / bypass | 58729 |
-| Power Duration | PowerConfig | public float GetDuration(int level) | 0x1F346BC | hook / bypass | 6666 |
-| Magnet / Jetpack / Sneakers / Board / Score Boost / 2x Score Time | PowerConfig subclasses | public float GetDuration(int level) | 0x1F346BC | hook / bypass, identifikasi kelas melalui API IL2CPP | 6666 |
-| Jetpack Speed | JetpackPowerEffect | private float get_FlightSpeed() | 0x1F4D418 | hook / bypass | 42005 |
-| Run Distance (Read) | RunSessionData | public float get_Distance() | 0x1FBD394 | hook / bypass | 58928 |
-| FOV (dinonaktifkan) | CameraConfig | public float get_FieldOfView() | 0x1F5F940 | hook dihapus; entry berikutnya +8 byte | 44943 |
-| Character Check | CharactersManager | public bool IsAvailable(string characterId, string skinId) | 0x23B6518 | hook / bypass | 187636 |
-| Board Check | BoardsManager | public bool IsAvailable(string boardId, string upgrade) | 0x2396040 | hook / bypass | 185664 |
-| Feature Check | FeatureUnlockManager | public bool IsFeatureUnlocked(FeatureKind featureKind) | 0x235010C | hook / bypass | 178104 |
-| Time Scale | TimeScaleController | public static void Update(float unscaledDeltaTime) | 0x22D86A8 | hook; debug-key `GetTimeScale` / `ChangeTimeScale` | 164259 |
-| Free Revive | MainReviveSystem | public int GetReviveCost(float runTime) | 0x22C0840 | hook / bypass, biaya saja | 161292 |
-| Auto Revive (Keys) | RunReviveScreen | protected override void OnPrepare() | 0x217F118 | hook; memanggil ReviveWithKeys 0x218034C | 115772 |
-| Mission Boost | MissionsManager | private void HandleObjectiveProgress(Objective objective, ChangeMode mode, int value) | 0x246D408 | hook / bypass; hanya nilai tambah positif | 202459 |
-| Skip Interstitial | AdPlacementsManager | public bool ShouldShowInterstitial(string placementId) | 0x23814E4 | hook / bypass; bukan rewarded ads | 184066 |
+- RVA dikutip dengan nomor baris `dump.cs`; satu signature harus match **tepat 1 baris** di kelas yang disebut (diverifikasi skrip, lihat "Hasil assertion").
+- Field = offset instance, **bukan** RVA, dan tidak pernah dicampur dalam kolom yang sama.
+- Jarak (gap) ke method berikutnya menentukan teknik: **gap < 16 byte → hook** (patch akan menimpa prolog tetangga), **gap ≥ 16 byte → patch** untuk return konstan.
 
-Belum diverifikasi: kesesuaian dump terhadap binary game sebenarnya, keamanan panjang prologue dan alias RVA, ABI saat runtime, efek fitur, dan perpindahan scene. Repo tidak menyertakan libil2cpp.so target. Jangan menggunakan offset ini pada build lain.
+---
 
-## Sepuluh kandidat tambahan (bukan fitur yang sudah bekerja)
+## Fase 0 - Audit
 
-Semua pada `CharacterMotorAbilities`, kecuali disebut lain. Teknik float yang diusulkan adalah hook dengan bypass ke original; perilaku dan lokasi panggilan perlu diuji. Nilai di bawah adalah signature, bukan janji bahwa mengubahnya akan menghasilkan efek yang diinginkan.
+### 0a. Audit lokal (dump.cs, sudah dijalankan)
 
-| Kandidat | Metode | RVA | Baris | Teknik usulan |
-|---|---|---|---:|---|
-| Air jump height | float get_AirJumpHeight() | 0x1F48928 | 11519 | hook float, diimplementasikan |
-| Collider height | float get_ColliderHeight() | 0x1F4A9E0 | 11531 | hook float |
-| Dive speed | float get_DiveSpeed() | 0x1F48E60 | 11540 | hook float, diimplementasikan |
-| Roll duration | float get_RollDuration() | 0x1F4CF1C | 11543 | hook float, diimplementasikan |
-| Minimum speed | float get_MinSpeed() | 0x1F4CBD0 | 11467 | hook float |
-| Maximum speed | float get_MaxSpeed() | 0x1F4CEEC | 11484 | hook float |
-| Ability minimum speed | float get_MinSpeedAbilities() | 0x1F4CBE0 | 11476 | hook float |
-| Ability maximum speed | float get_MaxSpeedAbilities() | 0x1F4CD64 | 11490 | hook float |
-| Lower collision flag | bool get_NoLowerCollision() | 0x1F4BFDC | 11534 | patch, diimplementasikan |
-| Corner collision flag | bool get_NoCornerCollision() | 0x1F4BBE8 | 11537 | patch, diimplementasikan |
+| Item | Hasil | Bukti |
+|---|---|---|
+| Arsitektur runtime | **64-bit** (arm64 cocok) | Stride field pointer 8 byte pada kelas contoh (`Tank._tankType` 0x20 → `_centerPoint` 0x28, dll.) |
+| Assembly game | Image 0 `Tanks.dll`; framework `Azur.*`; `Assembly-CSharp` = Image 107 | header `dump.cs` + daftar `// Image` |
+| Class head `TankHealth` | `public class TankHealth : MonoBehaviour` di `dump.cs:34937` | grep `^public class TankHealth :` (bukan `TankHealthPointsMessage` di baris 7319) |
+| Export metadata `il2cpp_*` | **Tidak dipakai** - tidak ada fitur port yang butuh routing per-kelas namespace. Perclass gating memakai field offset `TankHealth._isPlayerTank` (0x44) + capture trampoline `Tank.get_IsPlayerTank`. Karena itu mesin tidak bergantung pada keberadaan export `il2cpp_object_get_class` dsb. | desain Fase 2/3 |
 
-Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandidat tambahan (air jump height, dive speed, roll duration, dan kedua collision flag) kini diimplementasikan. `UserSettings.getSoftCurrencyAmount` dan dua RVA contoh `0xCB77D8` / `0x1F30D2C` tidak ditemukan di dump ini. Override coin/key run dan wallet mengubah hasil getter, bukan saldo tersimpan. Power Duration mengubah durasi yang diminta dari config dan dapat tidak mengubah power-up yang sudah aktif. Kontrol per item mengutamakan durasi spesifik dibanding toggle global, hanya mengenali enam kelas config di dump, dan dinonaktifkan jika API metadata IL2CPP tidak diekspor. Character Check dan Board Check hanya mem-bypass pemeriksaan, bukan menambahkan kepemilikan/aset. Feature Check mencakup overload `FeatureKind` dan `string`; hasil yang di-cache atau jalur lain belum tentu berubah. Time Scale memakai key Debug dan mencoba mengembalikan nilai sebelumnya saat OFF; efek pause dan pergantian scene belum diuji. Free Revive hanya mengubah getter biaya, bukan auto-revive. Mission Boost hanya mengalikan event progres penambahan positif; progres yang sudah tersimpan tidak bisa dibatalkan dengan mematikan toggle. Auto Revive (Keys) memanggil aksi revive biasa setelah OnPrepare dan tetap bergantung pada syarat game; belum diuji perangkat. Penyimpanan kosmetik, penyelesaian semua misi, skip rewarded ads, dan lead lainnya belum diimplementasikan. Skip Interstitial hanya memengaruhi pemeriksaan placement tersebut dan belum diuji saat runtime. Getter `ReviveStateContext.get_CanRevive()` ada, tetapi memaksakannya berisiko memintas penyiapan state revive, sehingga tidak digunakan.
+### 0b. Audit base APK (dijalankan di CI job `merge`, sebelum injeksi)
 
-## Build dan QA
+`BASE_APK_URL` hanya tersedia sebagai secret repo (dijawab user: sudah ada di secret). Karena itu audit nyata + STOP-gate dijalankan di CI, bukan lokal:
 
-Build memakai AGP 7.4.2, Gradle 7.6, JDK 11, compile SDK 33 dan NDK 25.2.9519653; target SDK tetap 29 dan ABI arm64-v8a. File Java launcher dan overlay dikembalikan ke implementasi semula. Karena `.so` prebuilt dan hasil ndkBuild memiliki nama yang sama, `jniLibs` tidak digunakan sebagai sumber packaging; file prebuilt tetap dilacak, dan APK menggunakan hasil kompilasi native terbaru.
+| Item | Cara audit di CI | Gate |
+|---|---|---|
+| Daftar ABI | `unzip -l base.apk \| grep '^lib/'` | ditampilkan di log |
+| Kehadiran `lib/arm64-v8a/libil2cpp.so` | grep path persis | **STOP** - kalau tidak ada, job gagal dengan `::error::` dan tidak ada APK final yang dihasilkan (port engine arm32/Dobby = jalur terpisah, sesuai instruksi) |
+| Activity launcher | `aapt dump badging \| grep launchable-activity` | ditampilkan + dipakai untuk patch smali |
+| Jumlah dex | hitung `classes*.dex` di zip | menentukan indeks dex mod (`classes{N+1}.dex`) |
+| Versi Unity | `strings libil2cpp.so \| grep -E '^20..\\..*..[a-z][0-9]+$'` (best effort) | ditampilkan |
+| Export `il2cpp_*` | `nm -D --defined-only libil2cpp.so` | **informatif saja** - mesin tidak bergantung padanya |
 
-Draft PR #2: run [50098158754](https://github.com/axellpemula/Mod-Void/actions/runs/50098158754) sukses pada commit `1bd06f8`, dengan artifact `Mod-Void-debug-11` (arsip 1.008.078 byte; bukan ukuran APK yang belum dikompresi). Unduh dari bagian Artifacts di halaman run tab Actions. Workflow mencatat ukuran APK pada annotation untuk run berikutnya.
+---
 
-`git diff --check` dijalankan. Pengguna melaporkan APK sebelumnya berjalan, tetapi belum ada bukti pengujian tiap toggle baru, perpindahan scene, tata letak, atau efek dan keamanan hook. Getter coin/key hanya mengubah nilai yang dibaca, bukan saldo permanen. Dump belum dicocokkan dengan binary game target sehingga fitur tidak boleh dianggap terverifikasi saat runtime.
+## Fase 1 - Peta target (tabel fitur final)
 
-### Tindak lanjut pemeriksaan dan perubahan selama run
+Kolom `Server-side?`: **client-only** = state online/PvP bisa di-set ulang server, fitur hanya mempengaruhi simulasi lokal/PvE.
 
-Character Check kini juga mem-bypass `CharactersManager.IsLocked(CharacterOutfitIdentifier)` (0x23B60E8), dan Character/Board `IsAvailable` menerima outfit/upgrade null. Feature Check juga mem-bypass overload `IsFeatureUnlocked(string)` (0x2350010). Semua tetap hanya memengaruhi pemeriksaan berikutnya, tidak membuat data/ownership, dan tidak menjamin tampilan yang sudah di-cache diperbarui. Uji harness memeriksa forwarding OFF dan null; belum ada uji perangkat.
+| Fitur (menu) | Kelas | Signature | RVA | Baris | Teknik | Server-side? |
+|---|---|---|---|---|---|---|
+| Tank HP (current) | TankHealth | `public int get_HealthPoints()` | `0x50F19F4` | 34971 | hook (gap 36) + gate `_isPlayerTank` | client-only di PvP; efektif di PvE |
+| Tank HP (current, jalur Tank) | Tank | `public int get_HealthPoints()` | `0x52AD870` | 9866 | hook (gap 24) + gate `get_IsPlayerTank` | sama |
+| Tank HP (maks) | TankHealth | `public int get_MaxHealthPoints()` | `0x50F542C` | 34989 | hook (gap 8) + gate | sama |
+| Tank HP (maks, jalur Tank) | Tank | `public int get_MaxHealthPoints()` | `0x52AD858` | 9863 | hook (gap 24) + gate | sama |
+| No Damage | TankHealth | `public int ApplyHit(int damage, DamageInfo damageInfo)` | `0x50F54AC` | 35005 | hook (gap 320), damage→0 untuk tank pemain | client-only di PvP |
+| (gate) player tank | Tank | `public bool get_IsPlayerTank()` | `0x52ADCFC` | 9938 | hook passthrough (gap 124), trampoline dipanggil hook lain | n/a |
+| Damage (kelipatan) | Tank | `public float get_DamageMultiplier()` | `0x52AD6B4` | 9801 | hook (gap 8), `orig × slider` + gate pemain | client-only di PvP; efektif di PvE |
+| Enemy Damage (kelipatan) | LevelManager | `public float get_EnemyDamageMultiplier()` | `0x51B7C44` | 5975 | hook (gap 24), `orig × slider` (default 1 = identitas) | client-only; **arah semantik belum diuji** (lihat risiko R3) |
+| Auto Aim | Tank | `public bool get_IsCheatAutoAimEnabled()` | `0x52AF46C` | 9976 | hook (gap 8) → true + gate pemain | client-only |
+| Ready Shot | Tank | `public bool get_IsReadyForShot()` | `0x52AF20C` | 9929 | hook (gap 8) → true + gate pemain | client-only |
+| No Cooldown (turn) | WeaponMatchRules | `public int get_CooldownTurns()` | `0x5254A48` | 77369 | hook (gap 8) → 0; struct instance, `this` tak dideref | client-only |
+| No Cooldown (start) | WeaponMatchRules | `public int get_StartCooldownTurns()` | `0x5254A40` | 77366 | hook (gap 8) → 0 | client-only |
+| No Cooldown (sisa) | ProgressiveWeaponLoadoutSlotState | `public int get_RemainingCooldownTurns()` | `0x520C08C` | 68174 | hook (gap 8) → 0 | client-only |
+| No Cooldown (selesai?) | ProgressiveWeaponLoadoutSlotState | `public bool get_IsCooldownFinished()` | `0x520C09C` | 68181 | hook (gap 36) → true | client-only |
+| Shots (j tembakan) | LegacyWeaponLoadoutSlotState | `public int get_AvailableShotsCount()` | `0x5210E30` | 68672 | hook (gap 8) → nilai slider | client-only |
+| Shot Speed (kelipatan) | Tank | `public float get_WeaponMaxSpeed()` | `0x52AD6C4` | 9808 | hook (gap 60), `orig × slider` + gate pemain | client-only |
+| Turn Time (detik) | ArenaLevelTimer | `public float get_RemainingTurnTime()` | `0x520693C` | 67561 | hook (gap 28) → nilai slider | client-only di PvP (server pegang giliran) |
+| Turn Time (bacaan internal) | LevelTimer | `public float get_CurrentTimerTime()` | `0x52079F8` | 67661 | hook (gap 8) → nilai slider | client-only |
+| Turn Time (durasi konfig) | CommonLevelSettings | `public float get_TimerDuration()` | `0x5246734` | 74229 | hook (gap 8) → nilai slider | client-only |
+| No Wind | LevelWeatherManager | `public float get_WindVelocity()` | `0x51F11DC` | 65295 | hook (gap 48) → 0.0f | client-only di PvP; efektif di PvE |
+| No Wind | MovementsPhysics | `public float get_WindVelocity()` | `0x539E554` | 12239 | hook (gap 8) → 0.0f | sama |
+| No Wind | LevelContext | `public float get_WindVelocity()` | `0x5246B10` | 74484 | hook (gap 8) → 0.0f | sama |
+| Bot Accuracy (0..1) | AccuracyDynamicDifficultyService | `public float get_CurrentBotAccuracy()` | `0x522B76C` | 71104 | hook (gap 20) → nilai slider | client-only (AI lokal) |
+| Bot Accuracy | DynamicDifficultyData | `public float get_CurrentBotAccuracy()` | `0x52300D8` | 71893 | hook (gap 8); **struct** - `this` pointer struct, tak dideref | client-only |
+| Set Coins | CoinsWallet | `public int Get()` | `0x511DD98` | 42802 | hook (gap 120) - drainer antrean | client-only; server dapat menimpa saldo |
+| Set Coins (tulis) | CoinsWallet | `private void ChangeCurrency(int amount)` | `0x511DD64` | 42805 | **direct call** (`getAbsoluteAddress` + `IsExecutableTarget`), tidak pernah di-hook | client-only |
+| Set Gems | GemsWallet | `public int Get()` | `0x511E058` | 42856 | hook (gap 120) - drainer antrean | client-only |
+| Set Gems (tulis) | GemsWallet | `private void ChangeCurrency(int amount)` | `0x511E024` | 42859 | **direct call**, tidak pernah di-hook | client-only |
+| Free Chest (tersedia) | ProposalManager | `public bool get_IsTimerChestAvailable()` | `0x51BB2D0` | 6707 | **patch** `20 00 80 52 C0 03 5F D6` (return true, gap 172) | client-only; pemberian crate bisa dicek server |
+| Free Chest (waktu) | ProposalManager | `public TimeSpan get_TimerChestTimeNeed()` | `0x51BB37C` | 6718 | **patch** `00 00 80 52 C0 03 5F D6` (return 0 = TimeSpan nol, gap 280) | client-only |
+| XP Boost (kelipatan) | UserProgressionService | `public void ChangeExperience(int delta)` | `0x53B13CC` | 116197 | hook (gap 728), delta positif × slider (maks 1000, clamp INT_MAX) | client-only; server bisa menolak XP |
+| No Ads | AdvertisingAccessPolicy | `public bool get_CanShowInterstitial()` | `0x516D750` | 51771 | **patch** `00 00 80 52 C0 03 5F D6` (return false, gap 24) | client-only (menghalangi iklan selingan lokal; rewarded tidak disentuh) |
 
-Tidak ada bukti dari dump bahwa memanggil `UpdateMovementAbilities()` berulang aman, atau bahwa mengubah durasi pada `Power` aktif dapat dibalik tanpa mengganggu lifecycle. Karena itu refresh paksa tidak diaktifkan: beberapa nilai masih bisa baru berlaku pada aksi atau run berikutnya. Hasil getter tidak menjamin UI/state yang telah disalin ikut berubah. Ini belum memenuhi permintaan real-time menyeluruh. FOV memiliki target berikutnya hanya 8 byte setelah entry; hook 20 byte yang sudah ada berisiko menimpa fungsi tetangga, dan perlu diaudit pada binary sebelum dianggap aman. Dump dan build tidak membuktikan keamanan hook pada perangkat.
+### Field offsets (bukan RVA)
 
-### Percobaan Free Coin/Key Purchase
+| Field | Kelas | Offset instance | Baris dump.cs | Dipakai untuk |
+|---|---|---|---|---|
+| `_isPlayerTank` (bool) | TankHealth | `0x44` | 34947 | gate "hanya HP/damage pemain": byte dibaca langsung dari `instance + 0x44` |
 
-Kontrol tiga check lama dihapus beserta instalasi hook-nya; belum ada pengganti unlock fitur berbasis persyaratan. `Free Coin/Key Purchase` memakai `ShopManager.PurchaseWithCurrency(ProductData, Currency)` RVA `0x250B69C` dan `Currency.Clone()` RVA `0x3D9A550`. Bila aktif, biaya tipe Coins (1) atau Keys (2) disalin, lalu `Currency.Value` offset objek `0x14` pada salinan dijadikan nol untuk panggilan tersebut. Biaya asli tidak diubah. IAP (10), ads (13), dan mata uang lainnya diteruskan tanpa perubahan; OFF meneruskan biaya asli. Ini berlaku untuk seluruh produk yang melalui jalur tersebut, tidak khusus karakter/board. Game masih mungkin memeriksa biaya sebelum sampai ke hook, memakai jalur lain, mengabaikan nilai salinan, atau menolak biaya nol. UI harga tidak diubah, dan jika clone gagal metode asli menerima biaya normal. **Jangan menganggap transaksi gratis; saldo dapat terpotong.** Pembelian yang berhasil dapat tersimpan permanen/cloud, sekalipun toggle dimatikan. Dump tidak memverifikasi perilaku kode mesin, penggunaan clone oleh game, atau outcome. Harness lokal hanya menguji routing pada mock; pengujian perangkat diperlukan pada akun uji, dengan saldo dan harga dicatat sebelum/sesudah. Jangan gunakan untuk IAP.
+### Ringkasan teknik
 
-### Audit lanjutan: interstitial dan FOV
+- **29 hook** (InstallValueHook, pola `CHookFunction` dipertahankan) + **1 hook passthrough** (capture trampoline `get_IsPlayerTank`) - semua target ber-gap < 16 byte ATAU nilainya dinamis (slider/kelipatan/gate).
+- **3 patch** MakePatch (return konstan, semua gap ≥ 16 byte): Free Chest ×2 + No Ads ×1.
+- **2 direct call** (setter wallet - tidak pernah di-hook, sesuai prioritas getter > setter).
+- Tidak ada fitur yang butuh export `il2cpp_*` metadata.
 
-`Skip Interstitial` sekarang juga menahan `InterstitialsHelper.TryShowInterstitial(InterstitialLocation)` RVA `0x1FDC15C`, selain `AdPlacementsManager.ShouldShowInterstitial`. OFF meneruskan panggilan asli. Ini hanya menargetkan interstitial dan tidak menjamin semua jalur iklan tercakup; rewarded ads tetap tidak dipalsukan. Harness menguji forwarding ON/OFF, bukan game.
+---
 
-Audit engine menunjukkan ia memilih cabang dekat 4 byte jika alokasi dekat berhasil, namun dapat jatuh kembali ke patch absolut 16/20 byte; metode FOV berikutnya hanya berjarak 8 byte. Engine menolak beberapa prolog pendek, tetapi tanpa binary target keamanan boundary tidak terverifikasi. Demi menghindari potensi penimpaan method tetangga saat startup, hook dan kontrol FOV lama dinonaktifkan, bukan diklaim sudah diperbaiki. Metode yang lain juga membutuhkan audit binary.
+## Fase 2 - Native
 
-Belum ada implementasi menyeluruh untuk refresh real-time state yang disalin, saldo tersimpan, unlock persyaratan, menyelesaikan semua misi atau grant kosmetik massal. Dump menyatakan signature tetapi tidak menjelaskan validasi, lifecycle, transaksi atau efek cloud. Pembelian IAP dan hasil rewarded ads tidak dipalsukan. Tidak ada uji perangkat untuk perubahan ini.
+- `app/src/main/jni/native_imgui.cpp`: seluruh tabel hook/patch Subway Surfers diganti target Tank Stars di atas. Pola yang **dipertahankan persis** (dicek md5 terhadap HEAD): `MakePatch`, `InstallValueHook`, `ValueHook<T>`, `GetHookOriginal`, `CallValueHook`, `IsExecutableTarget`, `g_HookInstallMutex`, `g_ContextMutex`, `hack_thread` (tunggu `isLibraryLoaded` → install di bawah mutex → `g_PatchesReady = true`), `RenderMenuBubble`, blok lisensi UI, seluruh JNI view (`nativeInit/Render/Resize/...`), `DisableLicensedFeatures` dipanggil dari `nativeLicenseState(false)`.
+- Setiap baris install membawa komentar `dump.cs:<baris>`.
+- `LicenseNative.cpp` (baru): endpoint, slug `tankstars`, versi `0.2.0`, public key (placeholder) dibungkus `AY_OBFUSCATE(...)`; getter `GetLicenseConfig` didaftarkan lewat `RegisterNatives` di `JNI_OnLoad` pada class `com.aide/imgui/ImGuiGLSurfaceView` (nama class dijaga keep-rule native methods). `Android.mk` menambah `LicenseNative.cpp`.
+- `ImGuiGLSurfaceView.java` menambah deklarasi `static native String nativeLicenseConfig(int index);` (tanpa simbol ekspor `Java_*`).
 
-### Percobaan real-time dan saldo tersimpan
+Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 
-`CharacterMotor.UpdateMovement()` (0x1F4A008) sementara mengganti backing field speed multiplier `0x78` dan gravity `0x7C` pada `_abilities` `0xB0` ketika toggle aktif, lalu mengembalikan nilai sebelumnya jika game tidak mengubahnya. `Power.UpdatePower()` (0x1F3526C) melakukan hal serupa untuk durasi `0x3C` saat status aktif, dengan prioritas pilihan durasi spesifik. Ini eksperimental dan tidak membuktikan bahwa semua jalur membaca field tersebut atau semua efek berlaku real-time. OFF tidak membatalkan power yang sudah expired, progres, atau durasi yang telah disalin sejak aktivasi; lifecycle, scene dan data balapan/NPC belum diuji.
+1. **A1 - ChangeCurrency = delta, bukan set absolut.** Nama `ChangeCurrency(int amount)` berdampingan dengan `Spend(int)`/`Add(int)` (kemungkinan besar memanggilnya dengan ±amount). Pemakaian: `delta = target - Get()` lalu `ChangeCurrency(delta)`. Jika ternyata absolut, efeknya nilai saldo jadi salah dan akan terlihat langsung saat uji perangkat (langkah 4 di bawah) - tidak berbahaya, tinggal ganti ke pemanggilan langsung `ChangeCurrency(target)`.
+2. **A2 - Enemy Damage default 1.0 (identitas).** Arah semantik `LevelManager.EnemyDamageMultiplier` (damage *dari* musuh vs damage *ke* musuh) tidak bisa ditentukan dari signature. Default identitas = mengaktifkan toggle tidak mengubah apa pun sampai user menggeser slider; arah salah akan terlihat saat uji (musuh makin kuat → geser ke bawah).
+3. **A3 - Public key = placeholder.** User memilih "pakai placeholder"; nilai repo lama `MCowBQYDK2VwAyEAKgIC...` dipakai sebagai placeholder. **Ganti dengan public key panel yang asli sebelum produksi** - kalau tidak, verifikasi tanda tangan selalu gagal.
+4. **A4 - Tidak ada routing namespace.** Fitur power-up SYBO tidak dipertahankan; tidak ada padanan per-class config di wishlist Tank Stars, sehingga mesin sengaja tidak memakai `il2cpp_object_get_class` dsb.
 
-Tombol Set Coins/Set Keys mengantre nilai bukan negatif; getter `WalletModel.GetCurrency` berikutnya untuk tipe terkait menggunakan instance yang sedang dipanggil untuk `WalletModel.SetCurrency` RVA 0x3DFA2D4, tanpa menyimpan pointer antar-scene. Tidak ada jaminan getter dipanggil pada main thread atau bahwa penulisan tersimpan/cloud; status antrean habis bukan konfirmasi saldo tersimpan. Nilai 0 atau lebih menggantikan saldo sebelumnya dan bisa permanen, fitur read override dapat menyamarkan hasil. Cancel hanya membatalkan antrean yang belum diambil; tidak membalik penulisan yang sudah dimulai. Uji dengan akun cadangan. Tes lokal hanya mock dan verifikasi signature; belum ada tes game. Pengguna menyetujui implementasi eksperimental walau berisiko. FOV, unlock feature, kosmetik massal, dan penyelesaian semua misi belum dilaksanakan; IAP tidak diubah.
+## Fase 3 - Menu
 
-### Perapihan Economy
+5 halaman (label pendek, tanpa istilah IL2CPP/RVA): **Player** (Tank HP, No Damage, Damage, Enemy Damage), **Weapon** (Auto Aim, Ready Shot, No Cooldown, Shots, Shot Speed), **Match** (Turn Time, No Wind, Bot Accuracy), **Economy** (Coins/Gems set, Free Chest, XP Boost), **Misc** (No Ads + keterangan "Iklan selingan"). Semua kontrol memakai `BeginDisabled(!state.available)`; `DisableLicensedFeatures()` me-reset **27 flag** + antrean wallet + me-restore 3 patch saat lisensi hilang.
 
-Kontrol Run Coins, Run Keys, Wallet Coins (Read), dan Wallet Keys (Read) beserta override nilainya dihapus. Hook getter wallet tetap dibutuhkan hanya untuk memproses antrean Set Coins/Keys dan selalu meneruskan hasil getter asli. Fitur Set dan Free Coin/Key Purchase tetap tersedia.
+## Fase 4 - Lisensi & obfuscasi
 
-### Login lisensi online
+- `buildTypes.release`: `minifyEnabled true`, `shrinkResources true`, `proguard-android-optimize.txt`, `-repackageclasses 'o'`, `-allowaccessmodification`, `debuggable false`.
+- `proguard-rules.pro`: keep native methods (`-keepclasseswithmembernames`), keep Ed25519 (`net.i2p.crypto.eddsa`), keep `com.aide.imgui.MainActivity` + `Start(Context)` (dibutuhkan string smali merge).
+- Signing dari env (`KEYSTORE_BASE64`/`KEYSTORE_PASSWORD`/`KEY_ALIAS`/`KEY_PASSWORD`); `mapping.txt` diupload sebagai artifact.
+- **Gate CI (job build)**: gagal kalau `strings classes*.dex` memuat `xlooppanelid.vercel.app`, `/api/validate`, prefix `MCowBQYDK2Vw`, slug `tankstars`, atau `LicenseClient`. Verifikasi `MainActivity` + `Start` via `dexdump`.
+- Manifest mod **tidak** punya intent-filter MAIN/LAUNCHER (anti ikon ganda); `INTERNET` tetap ada.
 
-Menu terkunci sebelum respons `/api/validate` diverifikasi Ed25519 memakai public key yang diberikan; request meliputi slug, versi, hardware ID hash Android ID, dan nonce acak. Validasi dilakukan di worker menggunakan `HttpsURLConnection`, tanpa redirect; batas waktu koneksi dan baca masing-masing 10 detik. Library Ed25519 yang digunakan `net.i2p.crypto:eddsa:0.3.0`, dipilih untuk menghindari konflik paket Bouncy Castle bawaan Android. Hanya public key yang dibundel; key lisensi sesi di memori, tanpa penyimpanan persisten. Respons non-sukses, signature salah, mismatch, kedaluwarsa, dan gangguan jaringan saat revalidasi mengunci menu; revalidasi tiap lima menit. Tampilan tanggal mengikuti timezone perangkat. Override dimatikan dan patch aktif dicoba dipulihkan saat sesi berakhir; perubahan saldo/misi permanen dan efek yang sudah terjadi tidak bisa dibatalkan. Eksekusi yang sedang berlangsung dan Time Scale dapat baru berhenti pada callback game berikutnya.
+## Fase 5 - CI
 
-Hardware ID dapat berubah setelah reset perangkat atau perubahan identitas aplikasi/OS. Saat dipasang sebagai overlay di aplikasi lain, permission INTERNET dan dependensi Java perlu disertakan di aplikasi host juga. Kode tidak mendekripsi modul menggunakan `secret_payload`; penguncian client-side tidak anti-patch. Belum ada pengujian login atau clipboard nyata di perangkat dan belum diuji terhadap panel produksi. Build Actions `50187375831` sukses untuk commit `d08cb51`, artifact `Mod-Void-debug-24`; 13 tes lokal lulus, tes wiring tidak memverifikasi transaksi jaringan/kriptografi end-to-end.
+- **Job `build`** (push/PR/dispatch): `git diff --check` → `tests/test_dump_features.py` → JDK17 (SDK manager) → Gradle 7.6 → JDK11 (AGP 7.4.2) → `LicenseTimeTest` → `assembleRelease` (trap `::error::` 3000 byte terakhir) → gate dex lisensi → dexdump `MainActivity` → upload APK + `mapping.txt`. `permissions: contents: read`.
+- **Job `merge`** (hanya `workflow_dispatch`, `needs: build`): unduh `BASE_APK_URL` (gagal jelas kalau secret kosong) → **audit Fase 0 + STOP gate `arm64-v8a/libil2cpp.so`** → apktool **2.9.3** (URL pin + sha256 `7956eb04194300ce0d0a84ad18771eebc94b89fb8d1ddcce8ea4c056818646f4` + assert size 23254968) → decode → patch smali `onCreate` activity launcher (`invoke-static {p0}, Lcom/aide/imgui/MainActivity;->Start(Landroid/content/Context;)V` setelah `invoke-super`) → rebuild (fallback `--use-aapt1`) → injek `classes{N+1}.dex` + `lib/arm64-v8a/libnative_imgui.so` → `zipalign -p 4` → `apksigner sign` → `apksigner verify --print-certs` → upload `final.apk`.
+- Tidak ada plugin/aplikasi yang tidak di-pin (Gradle 7.6, NDK 25.2.9519653, build-tools 29.0.3, apktool 2.9.3+checksum).
+
+## Hasil assertion (lokal, 2026-12-22)
+
+`python3 tests/test_dump_features.py` → **21/21 lulus**, meliputi:
+
+1. 32 target: signature match **tepat 1 baris**, kelas sesuai, RVA ada di `native_imgui.cpp`.
+2. Anti-fabricasi: semua hex yang dipakai `InstallValueHook`/`MakePatch`/`getAbsoluteAddress` ada di `dump.cs`.
+3. Gap ketiga `MakePatch` ≥ 16 byte (172/280/24).
+4. Field `_isPlayerTank` = 0x44 ada di `dump.cs:34947` dan dipakai sebagai gate.
+5. Menu: 5 halaman + 15 label fitur ada; tidak ada sisa Subway (Jump No Limit, SYBO, Power-ups, ...); tidak ada label UI berisi RVA/il2cpp.
+6. Wiring lisensi: `LicenseClient.java` tanpa literal (endpoint/slug/key), 4× `nativeLicenseConfig`, `LicenseNative.cpp` berisi `AY_OBFUSCATE` untuk keempat material, `RegisterLicenseNatives(env)` dipanggil dari `JNI_OnLoad`, `LicenseClient` tidak mendeklarasikan native method, manifest tanpa LAUNCHER, proguard/gradle sesuai spesifikasi, `DisableLicensedFeatures` me-reset 27 flag + 3 patch + 2 antrean, gate `g_LicenseValid` berada sebelum blok halaman fitur.
+7. Harness g++ (badan hook asli dikompilasi terhadap mock): bypass `ApplyHit` (disabled → damage diteruskan; enabled+pemain → 0; enabled+musuh → diteruskan), antrean wallet (`ChangeCurrency(delta)` + drain + re-read + guard re-entransi), kelipatan XP (positif ×N, negatif lewat, clamp INT_MAX), kelipatan Damage (gate pemain), `CooldownTurns` → 0 saat aktif / nilai asli saat nonaktif.
+
+`git diff --check` → bersih.
+
+## Sisa risiko
+
+- **R1 - Belum diuji di perangkat.** Semua verifikasi bersifat static/harness. Uji perangkat wajib sebelum klaim bekerja (langkah di bawah).
+- **R2 - Versi build game.** RVAs hanya berlaku untuk dump/base APK yang cocok. Kalau update game mengubah `libil2cpp.so`, semua offset harus dihitung ulang dari dump baru (audit CI mem-verifikasi keberadaan file-nya, bukan hash build).
+- **R3 - Arah `EnemyDamageMultiplier`** tidak pasti (asumsi A2). Default identitas 1.0; salah arah = terlihat saat uji, bukan crash.
+- **R4 - Semantics `ChangeCurrency`** (asumsi A1) - terlihat langsung saat uji saldo.
+- **R5 - Softlock timer.** `Turn Time` membekukan bacaan sisa waktu; giliran yang menunggu waktu habis (forfeit) tidak akan pernah berakhir sampai toggle dimatikan. Selalu matikan sebelum keluar match.
+- **R6 - Public key placeholder** (asumsi A3) - login akan gagal sampai key asli dipasang.
+- **R7 - Patch `Free Chest`/`No Ads`** adalah return konstan di getter; kalau game memakai jalur lain untuk keputusan yang sama, efeknya tidak lengkap (tidak crash).
+- **R8 - PvP.** Semua fitur ditandai client-only; state server (saldo, XP, giliran, damage hasil hitung ulang server) menang. Gunakan akun uji, bukan akun utama.
+
+## Langkah uji perangkat
+
+1. **Backup** akun game (login/progress tersinkron) sebelum memasang APK final dari artifact `TankStars-Mod-final-*`.
+2. Pasang APK final, buka game → bubble mod muncul → **Login** dengan key panel (setelah public key asli terpasang).
+3. Catat saldo awal (Coins/Gems) dan HP tank di layar.
+4. **Economy**: Set Coins 50000 → buka layar wallet/kembali ke base → nilai baru terbaca? Ulangi Gems. Kalau tidak berubah → asumsi A1 salah, laporkan (fix: panggil `ChangeCurrency(target)` langsung).
+5. **Player**: aktifkan Tank HP 5000 → HP bar = 5000/5000; aktifkan No Damage → tembakan musuh tidak mengurangi HP (PvE). Matikan Damage/Enemy Damage untuk lihat arah pengaruhnya (asumsi A2).
+6. **Weapon**: No Cooldown → tembak beruntun tanpa jeda; Shots turun-tapi tak habis; Auto Aim menembak mengikuti target; Shot Speed 5× jelas lebih cepat.
+7. **Match**: Turn Time 300 → timer giliran melompat ke ~300 dan tidak turun ke 0 (matikan sebelum selesai match, lihat R5); No Wind → lintasan peluru tanpa angin; Bot Accuracy 0 → bot meleset terus.
+8. **Economy**: Free Chest → chest timer tersedia langsung; XP Boost 10 → XP match ~10× (catat XP sebelum/sesama; server bisa menolak, client-only).
+9. **Misc**: No Ads → iklan selingan tidak muncul beberapa match (rewarded tetap ada).
+10. **Lisensi hilang**: matikan key/reset → semua toggle mati, patch ter-restore (cek Free Chest/No Ads kembali nonaktif).
+11. Laporkan hasil tiap langkah (terutama 4, 5, 8) untuk menutup/R3-R5.
+
+## File yang diubah (port ini)
+
+| File | Perubahan |
+|---|---|
+| `app/src/main/jni/native_imgui.cpp` | tabel hook/patch + halaman menu + `DisableLicensedFeatures` diganti target Tank Stars; `JNI_OnLoad` memanggil `RegisterLicenseNatives` |
+| `app/src/main/jni/LicenseNative.cpp` | **baru** - material lisensi `AY_OBFUSCATE` + `RegisterNatives` |
+| `app/src/main/jni/Android.mk` | sumber `LicenseNative.cpp` |
+| `app/src/main/java/com/aide/imgui/ImGuiGLSurfaceView.java` | deklarasi `nativeLicenseConfig(int)` |
+| `app/src/main/java/com/aide/imgui/LicenseClient.java` | literal endpoint/slug/versi/key → getter native |
+| `app/src/main/AndroidManifest.xml` | intent-filter MAIN/LAUNCHER dihapus |
+| `app/build.gradle` | release: minify+shrink+signing dari env |
+| `app/proguard-rules.pro` | aturan keep/repackage/allowaccessmodification |
+| `.github/workflows/build.yml` | job build (release+gate lisensi+dexdump) + job merge (audit+apktool+injek+sign) |
+| `tests/test_dump_features.py` | ditulis ulang untuk 32 target Tank Stars + harness + wiring lisensi |
+| `docs/sweep-report.md` | dokumen ini |
+| `docs/dump-inventory.tsv` | inventaris target terverifikasi (pengganti inventaris Subway) |
+| `AGENTS.md`, `README.md` | aturan kerja + cara build/pakai diperbarui |
