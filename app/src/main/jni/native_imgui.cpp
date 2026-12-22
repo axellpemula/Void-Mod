@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -100,11 +101,18 @@ bool g_PatchesReady = false;
 // CHookFunction publishes its trampoline after redirecting the entry, so a
 // callback arriving during installation waits for this separate mutex.
 pthread_mutex_t g_HookInstallMutex = PTHREAD_MUTEX_INITIALIZER;
+
+// Deferred install attempts (failed hooks/patches). Written and drained only
+// by hack_thread; each retry re-rolls CustomHook's near-veneer choice, so it
+// heals both transient mmap/mprotect/maps failures during game boot and
+// close-prologue overlaps that failed relocation on the first pass.
+std::vector<std::function<bool()>> g_InstallRetries;
 template <typename T> struct ValueHook {
     std::atomic<void*> original{nullptr};
     std::atomic<bool> enabled{false};
     std::atomic<T> value;
-    bool available = false; // protected by g_ContextMutex
+    bool installed = false; // raw CHookFunction result, protected by g_ContextMutex
+    bool available = false; // installed && dependency chain, protected by g_ContextMutex
     explicit ValueHook(T initial) : value(initial) {}
 };
 
@@ -565,19 +573,66 @@ MemoryPatch MakePatch(uintptr_t rva, const char* hex) {
     return MemoryPatch::createWithHex(address, hex);
 }
 
-template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, void* callback) {
+template <typename T> bool TryInstallValueHook(ValueHook<T>& state, uintptr_t rva, void* callback) {
     uintptr_t address = getAbsoluteAddress("libil2cpp.so", rva);
-    if (!IsExecutableTarget(address, 20)) return;
+    if (!IsExecutableTarget(address, 20)) return false;
     void* original = nullptr;
     pthread_mutex_lock(&g_HookInstallMutex);
     int result = hook(reinterpret_cast<void*>(address), callback, &original);
     if (result == CHOOK_OK && original) {
         state.original.store(original, std::memory_order_release);
+        state.installed = true;
         state.available = true;
-    } else {
-        LOGE("Hook failed at RVA 0x%lx: %d", (unsigned long)rva, result);
+        pthread_mutex_unlock(&g_HookInstallMutex);
+        return true;
     }
     pthread_mutex_unlock(&g_HookInstallMutex);
+    LOGE("Hook failed at RVA 0x%lx: %d (queued for retry)", (unsigned long)rva, result);
+    return false;
+}
+
+template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, void* callback) {
+    if (TryInstallValueHook(state, rva, callback)) return;
+    g_InstallRetries.push_back([&state, rva, callback]() {
+        return TryInstallValueHook(state, rva, callback);
+    });
+}
+
+// Creates a constant-return patch now, or queues recreation until the target
+// mapping is ready (the first pass can run while libil2cpp is still being
+// mapped). Replaced only while the owning toggle is off, so a live patch is
+// never swapped from under the user.
+void RetryPatch(uintptr_t rva, const char* hex, MemoryPatch* slot) {
+    *slot = MakePatch(rva, hex);
+    if (slot->isValid()) return;
+    LOGE("Patch target not ready at RVA 0x%lx (queued for retry)", (unsigned long)rva);
+    g_InstallRetries.push_back([slot, rva, hex]() {
+        if (isFreeChest || isNoAds) return true; // toggle active: drop the retry
+        *slot = MakePatch(rva, hex);
+        if (slot->isValid()) return true;
+        LOGE("Patch retry failed at RVA 0x%lx", (unsigned long)rva);
+        return false;
+    });
+}
+
+// Recomputes every chained toggle from the raw install results. Idempotent:
+// called after the first pass and again after every retry round so a hook
+// that only succeeded on a later attempt un-greys its whole group.
+void FinalizeAvailability() {
+    g_TankHP.available = g_TankHP.installed && g_TankHPTankShadow.installed &&
+                         g_TankMaxHPShadow.installed && g_TankMaxHPTankShadow.installed &&
+                         g_PlayerTankProbe.installed;
+    g_CooldownTurns.available = g_CooldownTurns.installed && g_CooldownStart.installed &&
+                                g_RemainingCooldown.installed && g_CooldownFinished.installed;
+    g_TurnRemaining.available = g_TurnRemaining.installed && g_CurrentTimer.installed &&
+                                g_TimerDuration.installed;
+    g_NoWind.available = g_NoWind.installed && g_WindPhysics.installed &&
+                         g_WindContext.installed;
+    g_BotAccuracySvc.available = g_BotAccuracySvc.installed && g_BotAccuracyData.installed;
+    g_DamageMult.available = g_DamageMult.installed && g_PlayerTankProbe.installed;
+    g_AutoAim.available = g_AutoAim.installed && g_PlayerTankProbe.installed;
+    g_ReadyShot.available = g_ReadyShot.installed && g_PlayerTankProbe.installed;
+    g_ShotSpeed.available = g_ShotSpeed.installed && g_PlayerTankProbe.installed;
 }
 
 // A full-width, touch-sized control. The native ImGui item owns interaction;
@@ -1401,6 +1456,15 @@ void* hack_thread(void*) {
     if (g_StopHackThread.load()) {
         return nullptr;
     }
+    // isLibraryLoaded only proves one executable mapping exists; the linker
+    // maps segments progressively and /proc/self/maps can be unreadable for
+    // a moment under boot pressure. Wait until the highest hooked RVA sits in
+    // a readable executable region so the first pass does not skip targets.
+    for (int i = 0; i < 30 && !g_StopHackThread.load(); ++i) {
+        uintptr_t top = getAbsoluteAddress("libil2cpp.so", 0x53B13CC);
+        if (top != 0 && IsExecutableTarget(top, 20)) break;
+        sleep(1);
+    }
     // RVAs correspond to dump.cs; they are not portable across game builds.
     // Every line comment below is the verified dump.cs line for that RVA.
     pthread_mutex_lock(&g_ContextMutex);
@@ -1473,53 +1537,73 @@ void* hack_thread(void*) {
         InstallValueHook(g_XpBoost, 0x53B13CC, reinterpret_cast<void*>(HookChangeExperience));
         // --- Patches (constant returns, gaps >= 16) ---
         // dump.cs:6707 get_IsTimerChestAvailable -> return true (gap 172)
-        hexPatches.TimerChestAvailable = MakePatch(0x51BB2D0, "20 00 80 52 C0 03 5F D6");
+        RetryPatch(0x51BB2D0, "20 00 80 52 C0 03 5F D6", &hexPatches.TimerChestAvailable);
         // dump.cs:6718 get_TimerChestTimeNeed -> return 0 (gap 280, TimeSpan)
-        hexPatches.TimerChestTimeNeed = MakePatch(0x51BB37C, "00 00 80 52 C0 03 5F D6");
+        RetryPatch(0x51BB37C, "00 00 80 52 C0 03 5F D6", &hexPatches.TimerChestTimeNeed);
         // dump.cs:51771 get_CanShowInterstitial -> return false (gap 24)
-        hexPatches.NoInterstitial = MakePatch(0x516D750, "00 00 80 52 C0 03 5F D6");
+        RetryPatch(0x516D750, "00 00 80 52 C0 03 5F D6", &hexPatches.NoInterstitial);
         // No Ads: policy layer (AdvertisingAccessPolicy / necessary-info).
         // dump.cs:51765 get_IsAdsDisabled -> return true (gap 52)
-        hexPatches.AdsDisabledFlag = MakePatch(0x516D65C, "20 00 80 52 C0 03 5F D6");
+        RetryPatch(0x516D65C, "20 00 80 52 C0 03 5F D6", &hexPatches.AdsDisabledFlag);
         // dump.cs:51768 get_IsNoAdsActive -> return true (gap 192)
-        hexPatches.NoAdsActiveFlag = MakePatch(0x516D690, "20 00 80 52 C0 03 5F D6");
+        RetryPatch(0x516D690, "20 00 80 52 C0 03 5F D6", &hexPatches.NoAdsActiveFlag);
         // dump.cs:51774 get_CanShowRewarded -> return false (gap 40)
-        hexPatches.NoRewarded = MakePatch(0x516D768, "00 00 80 52 C0 03 5F D6");
+        RetryPatch(0x516D768, "00 00 80 52 C0 03 5F D6", &hexPatches.NoRewarded);
         // dump.cs:52047 AdvertisingManager.CanShowAd -> return false (gap 76)
-        hexPatches.CanShowAdOff = MakePatch(0x516E1A4, "00 00 80 52 C0 03 5F D6");
+        RetryPatch(0x516E1A4, "00 00 80 52 C0 03 5F D6", &hexPatches.CanShowAdOff);
         // dump.cs:52007 AdvertisingManager.IsVideoAvailable -> return false (gap 340)
-        hexPatches.VideoUnavailable = MakePatch(0x516E578, "00 00 80 52 C0 03 5F D6");
+        RetryPatch(0x516E578, "00 00 80 52 C0 03 5F D6", &hexPatches.VideoUnavailable);
         // dump.cs:52152 AdvertisingNecessaryGameData.get_IsNoAdsActive -> true (gap 20)
-        hexPatches.NoAdsNecessary = MakePatch(0x5172144, "20 00 80 52 C0 03 5F D6");
+        RetryPatch(0x5172144, "20 00 80 52 C0 03 5F D6", &hexPatches.NoAdsNecessary);
         // AppLovin MAX SDK: readiness false + show methods no-op (gaps 288/436).
-        hexPatches.MaxInterNotReady = MakePatch(0x48ADCC8, "00 00 80 52 C0 03 5F D6");
-        hexPatches.MaxShowInterRet = MakePatch(0x48ADDE8, "C0 03 5F D6");
-        hexPatches.MaxRewardedNotReady = MakePatch(0x48AE170, "00 00 80 52 C0 03 5F D6");
-        hexPatches.MaxShowRewardedRet = MakePatch(0x48AE290, "C0 03 5F D6");
+        RetryPatch(0x48ADCC8, "00 00 80 52 C0 03 5F D6", &hexPatches.MaxInterNotReady);
+        RetryPatch(0x48ADDE8, "C0 03 5F D6", &hexPatches.MaxShowInterRet);
+        RetryPatch(0x48AE170, "00 00 80 52 C0 03 5F D6", &hexPatches.MaxRewardedNotReady);
+        RetryPatch(0x48AE290, "C0 03 5F D6", &hexPatches.MaxShowRewardedRet);
         // Google Mobile Ads banner clients: never load or show (gaps 212/124).
-        hexPatches.BannerShowRet = MakePatch(0x4847434, "C0 03 5F D6");
-        hexPatches.BannerLoadRet = MakePatch(0x4846428, "C0 03 5F D6");
-        hexPatches.AdManagerBannerLoadRet = MakePatch(0x483EA90, "C0 03 5F D6");
-        // A toggle is available only when every hook it depends on installed:
-        // the four HP getters need the get_IsPlayerTank capture for the Tank
-        // instances; cooldown/turn/wind/accuracy shadows mirror their primary.
-        g_TankHP.available = g_TankHP.available && g_TankHPTankShadow.available &&
-                             g_TankMaxHPShadow.available && g_TankMaxHPTankShadow.available &&
-                             g_PlayerTankProbe.available;
-        g_CooldownTurns.available = g_CooldownTurns.available && g_CooldownStart.available &&
-                                    g_RemainingCooldown.available && g_CooldownFinished.available;
-        g_TurnRemaining.available = g_TurnRemaining.available && g_CurrentTimer.available &&
-                                    g_TimerDuration.available;
-        g_NoWind.available = g_NoWind.available && g_WindPhysics.available &&
-                             g_WindContext.available;
-        g_BotAccuracySvc.available = g_BotAccuracySvc.available && g_BotAccuracyData.available;
-        g_DamageMult.available = g_DamageMult.available && g_PlayerTankProbe.available;
-        g_AutoAim.available = g_AutoAim.available && g_PlayerTankProbe.available;
-        g_ReadyShot.available = g_ReadyShot.available && g_PlayerTankProbe.available;
-        g_ShotSpeed.available = g_ShotSpeed.available && g_PlayerTankProbe.available;
+        RetryPatch(0x4847434, "C0 03 5F D6", &hexPatches.BannerShowRet);
+        RetryPatch(0x4846428, "C0 03 5F D6", &hexPatches.BannerLoadRet);
+        RetryPatch(0x483EA90, "C0 03 5F D6", &hexPatches.AdManagerBannerLoadRet);
+        // A toggle is available only when every hook it depends on installed
+        // (see FinalizeAvailability): the four HP getters need the
+        // get_IsPlayerTank capture; cooldown/turn/wind/accuracy shadows
+        // mirror their primary.
+        FinalizeAvailability();
         g_PatchesReady = true;
     }
     pthread_mutex_unlock(&g_ContextMutex);
+
+    // Retry deferred installs. Game boot competes for memory/maps, so the
+    // first pass can fail transiently (mmap veneer, mprotect, unreadable
+    // /proc/self/maps) and CustomHook's near-veneer choice varies per launch
+    // - which is why a different set of toggles used to stay grey. Each round
+    // re-rolls those decisions; a success un-greys its whole group through
+    // FinalizeAvailability.
+    for (int round = 0; round < 20 && !g_StopHackThread.load(); ++round) {
+        if (g_InstallRetries.empty()) break;
+        sleep(1);
+        std::vector<std::function<bool()>> pending;
+        pending.reserve(g_InstallRetries.size());
+        for (auto& attempt : g_InstallRetries) {
+            // One attempt per Context lock so the render thread only waits
+            // for a single install (mmap search), not the whole batch.
+            pthread_mutex_lock(&g_ContextMutex);
+            bool ok = attempt();
+            pthread_mutex_unlock(&g_ContextMutex);
+            if (!ok) pending.push_back(attempt);
+        }
+        g_InstallRetries.swap(pending);
+        pthread_mutex_lock(&g_ContextMutex);
+        FinalizeAvailability();
+        pthread_mutex_unlock(&g_ContextMutex);
+        LOGI("install retries round %d: %zu pending", round + 1, g_InstallRetries.size());
+    }
+    if (!g_InstallRetries.empty()) {
+        LOGE("%zu install(s) still failing after retries - those toggles stay disabled",
+             g_InstallRetries.size());
+    } else if (!g_StopHackThread.load()) {
+        LOGI("all deferred installs completed");
+    }
 
     LOGI("arm64");
 #endif

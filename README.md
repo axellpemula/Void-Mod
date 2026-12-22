@@ -15,8 +15,12 @@ Build 100% lewat GitHub Actions; APK final adalah gabungan base APK game + mod
 | Misc | No Ads (interstitial + rewarded + banner) |
 
 Fitur PvP/online bersifat **client-only** - state yang dipegang server (saldo,
-XP, giliran, damage hasil hitung ulang) tetap menang. Detail lengkap per target
-(RVA + baris `dump.cs` + teknik + asumsi): [`docs/sweep-report.md`](docs/sweep-report.md).
+XP, giliran, damage hasil hitung ulang) tetap menang. Instalasi hook/patch
+menunggu peta `libil2cpp` siap (sentinel) lalu **di-retry otomatis** hingga
+20 ronde saat boot game, sehingga daftar fitur yang tersedia konsisten di
+setiap launch (lihat `docs/sweep-report.md`, "Perbaikan rilis 3"). Detail
+lengkap per target (RVA + baris `dump.cs` + teknik + asumsi):
+[`docs/sweep-report.md`](docs/sweep-report.md).
 
 ## Build (GitHub Actions)
 
