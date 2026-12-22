@@ -23,9 +23,15 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** Signed online license session. Keys are held in process memory only. */
 final class LicenseClient {
-    private static final String ENDPOINT = "https://xlooppanelid.vercel.app/api/validate";
-    private static final String SLUG = "subway-surf", VERSION = "0.1.5";
-    private static final String PUBLIC_DER = "MCowBQYDK2VwAyEAKgIC1sJK8ls/kT0dYZTpJkHb6Imjp0knnY/mn6FkOb4=";
+    // Resolved at runtime from LicenseNative.cpp (OBFUSCATE) through the
+    // registered native getter. No endpoint, slug, version or key literal
+    // exists in this file - R8 may rename this class freely (CI gate: no
+    // "LicenseClient", endpoint host, /api/validate, MCow prefix or slug
+    // string may appear in classes.dex).
+    private static final String ENDPOINT = ImGuiGLSurfaceView.nativeLicenseConfig(0);
+    private static final String SLUG = ImGuiGLSurfaceView.nativeLicenseConfig(1);
+    private static final String VERSION = ImGuiGLSurfaceView.nativeLicenseConfig(2);
+    private static final String PUBLIC_DER = ImGuiGLSurfaceView.nativeLicenseConfig(3);
     private static final long REFRESH_MS = 5 * 60 * 1000L;
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor();
     private static final java.util.concurrent.ExecutorService WORKER = Executors.newSingleThreadExecutor();
