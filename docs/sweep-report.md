@@ -51,7 +51,7 @@ Kolom `Server-side?`: **client-only** = state online/PvP bisa di-set ulang serve
 | (gate) player tank | Tank | `public bool get_IsPlayerTank()` | `0x52ADCFC` | 9938 | hook passthrough (gap 124), trampoline dipanggil hook lain | n/a |
 | Damage (kelipatan) | Tank | `public float get_DamageMultiplier()` | `0x52AD6B4` | 9801 | hook (gap 8), `orig × slider` + gate pemain | client-only di PvP; efektif di PvE |
 | Enemy Damage (kelipatan) | LevelManager | `public float get_EnemyDamageMultiplier()` | `0x51B7C44` | 5975 | hook (gap 24), `orig × slider` (default 1 = identitas) | client-only; **arah semantik belum diuji** (lihat risiko R3) |
-| Auto Aim | Tank | `public bool get_IsCheatAutoAimEnabled()` | `0x52AF46C` | 9976 | hook (gap 8) → true + gate pemain | client-only |
+| Auto Aim | Tank | `public bool get_IsCheatAutoAimEnabled()` | `0x52AF46C` | 9976 | hook (gap 8) → true + gate pemain **+ tulis field `_isPlayerAutoAimEnabled` di offset 0x212 (dump.cs:9691) dari hook Tank yang hidup** - menangani getter yang di-inline il2cpp | client-only |
 | Ready Shot | Tank | `public bool get_IsReadyForShot()` | `0x52AF20C` | 9929 | hook (gap 8) → true + gate pemain | client-only |
 | No Cooldown (turn) | WeaponMatchRules | `public int get_CooldownTurns()` | `0x5254A48` | 77369 | hook (gap 8) → 0; struct instance, `this` tak dideref | client-only |
 | No Cooldown (start) | WeaponMatchRules | `public int get_StartCooldownTurns()` | `0x5254A40` | 77366 | hook (gap 8) → 0 | client-only |
@@ -74,7 +74,7 @@ Kolom `Server-side?`: **client-only** = state online/PvP bisa di-set ulang serve
 | Free Chest (tersedia) | ProposalManager | `public bool get_IsTimerChestAvailable()` | `0x51BB2D0` | 6707 | **patch** `20 00 80 52 C0 03 5F D6` (return true, gap 172) | client-only; pemberian crate bisa dicek server |
 | Free Chest (waktu) | ProposalManager | `public TimeSpan get_TimerChestTimeNeed()` | `0x51BB37C` | 6718 | **patch** `00 00 80 52 C0 03 5F D6` (return 0 = TimeSpan nol, gap 280) | client-only |
 | XP Boost (kelipatan) | UserProgressionService | `public void ChangeExperience(int delta)` | `0x53B13CC` | 116197 | hook (gap 728), delta positif × slider (maks 1000, clamp INT_MAX) | client-only; server bisa menolak XP |
-| No Ads | AdvertisingAccessPolicy | `public bool get_CanShowInterstitial()` | `0x516D750` | 51771 | **patch** `00 00 80 52 C0 03 5F D6` (return false, gap 24) | client-only (menghalangi iklan selingan lokal; rewarded tidak disentuh) |
+| No Ads | lihat 14 baris `docs/dump-inventory.tsv` (No Ads *) | policy + manager + SDK | `0x516D750` +13 lain | 51771+ | **14 patch** satu toggle: `AdvertisingAccessPolicy` (`IsAdsDisabled`/`IsNoAdsActive`→true, `CanShowInterstitial`/`CanShowRewarded`→false), `AdvertisingManager` (`CanShowAd`/`IsVideoAvailable`→false), `AdvertisingNecessaryGameData.IsNoAdsActive`→true, `MaxSdkAndroid` (`Is*Ready`→false, `ShowInterstitial`/`ShowRewardedAd`→ret), banner `BannerClient`/`AdManagerBannerClient` (`LoadAd`/`ShowBannerView`→ret) | client-only (menutup interstitial, rewarded, banner) |
 
 ### Field offsets (bukan RVA)
 
@@ -85,7 +85,7 @@ Kolom `Server-side?`: **client-only** = state online/PvP bisa di-set ulang serve
 ### Ringkasan teknik
 
 - **29 hook** (InstallValueHook, pola `CHookFunction` dipertahankan) + **1 hook passthrough** (capture trampoline `get_IsPlayerTank`) - semua target ber-gap < 16 byte ATAU nilainya dinamis (slider/kelipatan/gate).
-- **3 patch** MakePatch (return konstan, semua gap ≥ 16 byte): Free Chest ×2 + No Ads ×1.
+- **16 patch** MakePatch (return konstan/ret, semua gap ≥ 16 byte): Free Chest ×2 + No Ads ×14.
 - **2 direct call** (setter wallet - tidak pernah di-hook, sesuai prioritas getter > setter).
 - Tidak ada fitur yang butuh export `il2cpp_*` metadata.
 
@@ -107,7 +107,7 @@ Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 
 ## Fase 3 - Menu
 
-5 halaman (label pendek, tanpa istilah IL2CPP/RVA): **Player** (Tank HP, No Damage, Damage, Enemy Damage), **Weapon** (Auto Aim, Ready Shot, No Cooldown, Shots, Shot Speed), **Match** (Turn Time, No Wind, Bot Accuracy), **Economy** (Coins/Gems set, Free Chest, XP Boost), **Misc** (No Ads + keterangan "Iklan selingan"). Semua kontrol memakai `BeginDisabled(!state.available)`; `DisableLicensedFeatures()` me-reset **27 flag** + antrean wallet + me-restore 3 patch saat lisensi hilang.
+5 halaman (label pendek, tanpa istilah IL2CPP/RVA): **Player** (Tank HP, No Damage, Damage, Enemy Damage), **Weapon** (Auto Aim, Ready Shot, No Cooldown, Shots, Shot Speed), **Match** (Turn Time, No Wind, Bot Accuracy), **Economy** (Coins/Gems set, Free Chest, XP Boost), **Misc** (No Ads + keterangan "Semua iklan (interstitial, rewarded, banner)"). Semua kontrol memakai `BeginDisabled(!state.available)`; `DisableLicensedFeatures()` me-reset **27 flag** + antrean wallet + me-restore **16 patch** saat lisensi hilang.
 
 ## Fase 4 - Lisensi & obfuscasi
 
@@ -132,7 +132,7 @@ Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 3. Gap ketiga `MakePatch` ≥ 16 byte (172/280/24).
 4. Field `_isPlayerTank` = 0x44 ada di `dump.cs:34947` dan dipakai sebagai gate.
 5. Menu: 5 halaman + 15 label fitur ada; tidak ada sisa Subway (Jump No Limit, SYBO, Power-ups, ...); tidak ada label UI berisi RVA/il2cpp.
-6. Wiring lisensi: `LicenseClient.java` tanpa literal (endpoint/slug/key), 4× `nativeLicenseConfig`, `LicenseNative.cpp` berisi `OBFUSCATE` untuk keempat material, `RegisterLicenseNatives(env)` dipanggil dari `JNI_OnLoad`, `LicenseClient` tidak mendeklarasikan native method, manifest tanpa LAUNCHER, proguard/gradle sesuai spesifikasi, `DisableLicensedFeatures` me-reset 27 flag + 3 patch + 2 antrean, gate `g_LicenseValid` berada sebelum blok halaman fitur.
+6. Wiring lisensi: `LicenseClient.java` tanpa literal (endpoint/slug/key), 4× `nativeLicenseConfig`, `LicenseNative.cpp` berisi `OBFUSCATE` untuk keempat material, `RegisterLicenseNatives(env)` dipanggil dari `JNI_OnLoad`, `LicenseClient` tidak mendeklarasikan native method, manifest tanpa LAUNCHER, proguard/gradle sesuai spesifikasi, `DisableLicensedFeatures` me-reset 27 flag + 16 patch + 2 antrean, gate `g_LicenseValid` berada sebelum blok halaman fitur; auto-save key (`PREF_KEY`/`saveKey`) + grace transient (`responseParsed`/`definitive`/`RETRY_MS`) ter-assert; offset auto-aim `kTankCheatAutoAimOffset = 0x212` cocok `dump.cs:9691`.
 7. Harness g++ (badan hook asli dikompilasi terhadap mock): bypass `ApplyHit` (disabled → damage diteruskan; enabled+pemain → 0; enabled+musuh → diteruskan), antrean wallet (`ChangeCurrency(delta)` + drain + re-read + guard re-entransi), kelipatan XP (positif ×N, negatif lewat, clamp INT_MAX), kelipatan Damage (gate pemain), `CooldownTurns` → 0 saat aktif / nilai asli saat nonaktif.
 
 `git diff --check` → bersih.
@@ -157,6 +157,49 @@ Artifacts run 51136500902:
 
 Pipeline merge yang terbukti di CI: base APK 183 MB dari `BASE_APK_URL` → audit Fase 0 (241 export `il2cpp_*`, `lib/arm64-v8a/libil2cpp.so` ada) → apktool 2.9.3 (sha256 cocok) → patch `onCreate` launcher `UnityPlayerActivity` (smali_classes10) → rebuild (fallback aapt1) → inject dex mod di indeks bebas + `lib/arm64-v8a/libnative_imgui.so` → `zipalign -p 4` → `apksigner` → verify.
 
+## Perbaikan rilis 2 (laporan bug pengguna)
+
+Empat keluhan ditangani dengan akar masalah berikut:
+
+1. **Keyboard tidak bisa dipakai di input ImGui.** Input teks memakai dialog
+   EditText + IME (`dialogTextInput`); `showSoftInput()` dipanggil sekali
+   dengan `SHOW_IMPLICIT` dan bisa ditolak saat jendela dialog baru muncul /
+   game merebut fokus. Perbaikan: `showImeWithRetry` (retry backoff 250 ms
+   bertingkat, maks 6 percobaan), listener `onWindowFocusChangeListener`
+   (tampilkan ulang saat fokus kembali), dan log `VoidMod` di setiap kegagalan
+   (`input dialog ...` / `IME refused to show`) supaya kegagalan perangkat
+   bisa didiagnosis dari logcat.
+2. **Auto Aim tidak berfungsi.** Hook getter `get_IsCheatAutoAimEnabled`
+   (gap 8) bisa dilewati kalau il2cpp meng-inline getter mungil itu ke dalam
+   kode aiming. Perbaikan: selain hook, `SyncAutoAimField` menulis byte
+   backing field `Tank.<IsCheatAutoAimEnabled>` di **offset 0x212**
+   (dump.cs:9691) - setara cheat bawaan `CheatProvider.SetPlayerAutoAim` -
+   dipanggil hanya dari hook instance Tank yang sedang dipakai game (probe
+   `get_IsPlayerTank`, HP, damage, ready-shot, shot-speed), jadi tidak pernah
+   menyentuh pointer basi. Restore ke 0 saat toggle dimatikan.
+3. **Fitur kadang work kadang nggak.** Akar masalah: `LicenseClient` me-refresh
+   validasi tiap 5 menit dan **exception apa pun** (timeout, koneksi putus,
+   5xx, 429) menjatuhkan `licenseState(false)` → `DisableLicensedFeatures()`
+   → semua flag + patch di-reset di tengah main. Perbaikan: bedakan
+   **transient** (sebelum/bukan respons server yang sah - sesi dipertahankan,
+   retry tiap 30 detik) vs **definitif** (server menjawab penolakan <500
+   selain 429, atau key kedaluwarsa - hanya saat itu sesi diakhiri). Sesi
+   aktif tidak pernah mati karena gangguan jaringan.
+4. **No Ads memblokir semua iklan.** Dari 1 patch (`get_CanShowInterstitial`)
+   menjadi **14 patch dalam satu toggle**: kebijakan (`IsAdsDisabled`,
+   `IsNoAdsActive`, `IsNoAdsActive` necessary-data → true; `CanShowRewarded`
+   → false), gate manager (`CanShowAd`, `IsVideoAvailable` → false), SDK
+   AppLovin MAX (`Is*Ready` → false, `ShowInterstitial`/`ShowRewardedAd` →
+   `ret`), dan klien banner Google Mobile Ads (`LoadAd`/`ShowBannerView` →
+   `ret`). Semua gap ≥ 16 byte, ter-restore saat lisensi hilang.
+   Bonus: **auto-save key** - key yang pernah valid disimpan di prefs privat
+   (`mod_cfg`/`saved_key`) dan auto-login saat game dibuka; key ditulis hanya
+   oleh validasi sukses dan dihapus saat penolakan server yang cocok.
+
+Verifikasi: `tests/test_dump_features.py` **24/24** (target14 patch No Ads
+cocok 1 baris di kelas benar; gap ≥16; offset 0x212; harness `SyncAutoAimField`
+bypass/aktif/gate musuh; auto-save + grace transient ter-assert).
+
 ## Sisa risiko
 
 - **R1 - Belum diuji di perangkat.** Semua verifikasi bersifat static/harness. Uji perangkat wajib sebelum klaim bekerja (langkah di bawah).
@@ -165,20 +208,22 @@ Pipeline merge yang terbukti di CI: base APK 183 MB dari `BASE_APK_URL` → audi
 - **R4 - Semantics `ChangeCurrency`** (asumsi A1) - terlihat langsung saat uji saldo.
 - **R5 - Softlock timer.** `Turn Time` membekukan bacaan sisa waktu; giliran yang menunggu waktu habis (forfeit) tidak akan pernah berakhir sampai toggle dimatikan. Selalu matikan sebelum keluar match.
 - **R6 - Public key placeholder** (asumsi A3) - login akan gagal sampai key asli dipasang.
-- **R7 - Patch `Free Chest`/`No Ads`** adalah return konstan di getter; kalau game memakai jalur lain untuk keputusan yang sama, efeknya tidak lengkap (tidak crash).
+- **R7 - Patch `Free Chest`/`No Ads`** adalah return konstan/ret di fungsi target; kalau game memakai jalur SDK yang tidak melewati gate (mis. module ads yang dipanggil langsung tanpa `CanShowAd`), sebagian iklan bisa lolos (tidak crash). No Ads kini menutup 14 titik (policy/manager/SDK/banner) sehingga sisa risiko menyusut.
+- **R9 - Keyboard input ImGui** memakai dialog EditText + IME; retry + focus-listener sudah dipasang, tapi kalau perangkat menolak IME tetap butuh logcat filter `VoidMod` (lihat log `IME refused to show`).
+- **R10 - Auto Aim** kini menulis field `Tank` offset 0x212 (setara cheat bawaan game `SetPlayerAutoAim`); kalau aim-assist game membaca state lain yang belum terpetakan, efeknya perlu iterasi lagi - laporkan hasil di langkah uji 6.
 - **R8 - PvP.** Semua fitur ditandai client-only; state server (saldo, XP, giliran, damage hasil hitung ulang server) menang. Gunakan akun uji, bukan akun utama.
 
 ## Langkah uji perangkat
 
 1. **Backup** akun game (login/progress tersinkron) sebelum memasang APK final dari artifact `TankStars-Mod-final-*`.
-2. Pasang APK final, buka game → bubble mod muncul → **Login** dengan key panel (setelah public key asli terpasang).
+2. Pasang APK final, buka game → bubble mod muncul → **Login** dengan key panel (setelah public key asli terpasang). Tutup dan buka game lagi → harusnya **auto-login** tanpa mengetik key (auto-save).
 3. Catat saldo awal (Coins/Gems) dan HP tank di layar.
 4. **Economy**: Set Coins 50000 → buka layar wallet/kembali ke base → nilai baru terbaca? Ulangi Gems. Kalau tidak berubah → asumsi A1 salah, laporkan (fix: panggil `ChangeCurrency(target)` langsung).
 5. **Player**: aktifkan Tank HP 5000 → HP bar = 5000/5000; aktifkan No Damage → tembakan musuh tidak mengurangi HP (PvE). Matikan Damage/Enemy Damage untuk lihat arah pengaruhnya (asumsi A2).
-6. **Weapon**: No Cooldown → tembak beruntun tanpa jeda; Shots turun-tapi tak habis; Auto Aim menembak mengikuti target; Shot Speed 5× jelas lebih cepat.
+6. **Weapon**: No Cooldown → tembak beruntun tanpa jeda; Shots turun-tapi tak habis; Auto Aim → bidikan mengikuti/target snap (field cheat bawaan game dipaksa aktif; kalau tidak berubah → kirim logcat, lihat R10); Shot Speed 5× jelas lebih cepat.
 7. **Match**: Turn Time 300 → timer giliran melompat ke ~300 dan tidak turun ke 0 (matikan sebelum selesai match, lihat R5); No Wind → lintasan peluru tanpa angin; Bot Accuracy 0 → bot meleset terus.
 8. **Economy**: Free Chest → chest timer tersedia langsung; XP Boost 10 → XP match ~10× (catat XP sebelum/sesama; server bisa menolak, client-only).
-9. **Misc**: No Ads → iklan selingan tidak muncul beberapa match (rewarded tetap ada).
+9. **Misc**: No Ads → nyalakan sebelum main: interstitial, rewarded ("tonton iklan") dan banner semuanya tidak muncul lagi (tombol reward jadi tidak tersedia/nyaris tak berfungsi - memang disengaja, semua iklan diblokir).
 10. **Lisensi hilang**: matikan key/reset → semua toggle mati, patch ter-restore (cek Free Chest/No Ads kembali nonaktif).
 11. Laporkan hasil tiap langkah (terutama 4, 5, 8) untuk menutup/R3-R5.
 
@@ -189,13 +234,13 @@ Pipeline merge yang terbukti di CI: base APK 183 MB dari `BASE_APK_URL` → audi
 | `app/src/main/jni/native_imgui.cpp` | tabel hook/patch + halaman menu + `DisableLicensedFeatures` diganti target Tank Stars; `JNI_OnLoad` memanggil `RegisterLicenseNatives` |
 | `app/src/main/jni/LicenseNative.cpp` | **baru** - material lisensi `OBFUSCATE` + `RegisterNatives` |
 | `app/src/main/jni/Android.mk` | sumber `LicenseNative.cpp` |
-| `app/src/main/java/com/aide/imgui/ImGuiGLSurfaceView.java` | deklarasi `nativeLicenseConfig(int)` |
-| `app/src/main/java/com/aide/imgui/LicenseClient.java` | literal endpoint/slug/versi/key → getter native |
+| `app/src/main/java/com/aide/imgui/ImGuiGLSurfaceView.java` | deklarasi `nativeLicenseConfig(int)`; dialog input + IME retry/fokus/log diagnosa (perbaikan keyboard) |
+| `app/src/main/java/com/aide/imgui/LicenseClient.java` | literal endpoint/slug/versi/key → getter native; auto-save key + retry transient (perbaikan sesi) |
 | `app/src/main/AndroidManifest.xml` | intent-filter MAIN/LAUNCHER dihapus |
 | `app/build.gradle` | release: minify+shrink+signing dari env |
 | `app/proguard-rules.pro` | aturan keep/repackage/allowaccessmodification |
 | `.github/workflows/build.yml` | job build (release+gate lisensi+dexdump) + job merge (audit+apktool+injek+sign) |
-| `tests/test_dump_features.py` | ditulis ulang untuk 32 target Tank Stars + harness + wiring lisensi |
+| `tests/test_dump_features.py` | 45 target (32 awal + 13 No Ads baru) + harness (termasuk `SyncAutoAimField`) + wiring lisensi + auto-save |
 | `docs/sweep-report.md` | dokumen ini |
 | `docs/dump-inventory.tsv` | inventaris target terverifikasi (pengganti inventaris Subway) |
 | `AGENTS.md`, `README.md` | aturan kerja + cara build/pakai diperbarui |

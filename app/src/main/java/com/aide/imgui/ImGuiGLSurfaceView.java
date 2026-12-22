@@ -17,6 +17,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Looper;
+import android.util.Log;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -30,6 +31,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -319,6 +321,7 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
                     public void run() {
                         if (show) {
                             if (!showInputDialog() && inputDialog == null) {
+                                Log.w("VoidMod", "input dialog failed to open, retrying next frame");
                                 lastWantTextInput = false;
                             }
                         } else {
@@ -357,10 +360,12 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
             return true;
         }
         if (!isAttachedToWindow()) {
+            Log.w("VoidMod", "input dialog: view not attached yet, will retry");
             return false;
         }
         final Activity activity = MainActivity.unwrapActivity(getContext());
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            Log.w("VoidMod", "input dialog: no live activity (activity=" + activity + ")");
             return false;
         }
 
@@ -643,17 +648,54 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
         dialog.show();
 
         edit.requestFocus();
-        edit.post(new Runnable() {
+        // Soft keyboards attach lazily (and the game may steal window focus
+        // right after the dialog opens): retry the IME show on a short backoff
+        // and again whenever the dialog window regains focus.
+        showImeWithRetry(edit, activity);
+        final View decor = window != null ? window.getDecorView() : null;
+        if (decor != null) {
+            decor.getViewTreeObserver().addOnWindowFocusChangeListener(
+                    new ViewTreeObserver.OnWindowFocusChangeListener() {
+                        @Override
+                        public void onWindowFocusChanged(boolean hasFocus) {
+                            if (hasFocus && inputDialog != null && activeEdit != null) {
+                                showImeWithRetry(activeEdit, activity);
+                            }
+                        }
+                    });
+        }
+        return true;
+    }
+
+    /**
+     * Shows the soft keyboard on the target view, retrying a few times
+     * because showSoftInput() frequently returns false on the first call
+     * after a dialog window appears. Failures are logged so a device that
+     * still refuses the IME can be diagnosed from logcat.
+     */
+    private static void showImeWithRetry(final View target, final Activity activity) {
+        final Runnable attempt = new Runnable() {
+            int tries = 0;
+
             @Override
             public void run() {
                 InputMethodManager imm = (InputMethodManager) activity
                         .getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null) {
-                    imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
+                if (imm == null || target == null) {
+                    return;
+                }
+                boolean shown = imm.showSoftInput(target, 0);
+                if (!shown && tries < 5) {
+                    tries++;
+                    target.postDelayed(this, 250L * tries);
+                } else if (!shown) {
+                    Log.w("VoidMod", "IME refused to show after retries (editText focused="
+                            + target.isFocused() + ")");
                 }
             }
-        });
-        return true;
+        };
+        target.removeCallbacks(attempt);
+        attempt.run();
     }
 
     private void syncInputDialogText(long targetSeq) {

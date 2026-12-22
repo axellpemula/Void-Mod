@@ -48,6 +48,20 @@ TARGETS = [
     ('ProposalManager', 'public TimeSpan get_TimerChestTimeNeed()', '51BB37C'),
     ('UserProgressionService', 'public void ChangeExperience(int delta)', '53B13CC'),
     ('AdvertisingAccessPolicy', 'public bool get_CanShowInterstitial()', '516D750'),
+    # No Ads group: policy flags, manager gates and SDK entry points.
+    ('AdvertisingAccessPolicy', 'public bool get_IsAdsDisabled()', '516D65C'),
+    ('AdvertisingAccessPolicy', 'public bool get_IsNoAdsActive()', '516D690'),
+    ('AdvertisingAccessPolicy', 'public bool get_CanShowRewarded()', '516D768'),
+    ('AdvertisingManager', 'private bool CanShowAd(AdModule module)', '516E1A4'),
+    ('AdvertisingManager', 'public bool IsVideoAvailable()', '516E578'),
+    ('AdvertisingNecessaryGameData', 'public bool get_IsNoAdsActive()', '5172144'),
+    ('MaxSdkAndroid', 'public static bool IsInterstitialReady(string adUnitIdentifier)', '48ADCC8'),
+    ('MaxSdkAndroid', 'public static void ShowInterstitial(string adUnitIdentifier, string placement, string customData)', '48ADDE8'),
+    ('MaxSdkAndroid', 'public static bool IsRewardedAdReady(string adUnitIdentifier)', '48AE170'),
+    ('MaxSdkAndroid', 'public static void ShowRewardedAd(string adUnitIdentifier, string placement, string customData)', '48AE290'),
+    ('BannerClient', 'public void ShowBannerView()', '4847434'),
+    ('BannerClient', 'public virtual void LoadAd(AdRequest request)', '4846428'),
+    ('AdManagerBannerClient', 'public override void LoadAd(AdRequest request)', '483EA90'),
 ]
 
 # Every flag DisableLicensedFeatures must reset (UI states, shadows, queues,
@@ -136,6 +150,17 @@ class DumpTargetsTest(unittest.TestCase):
         ]
         self.assertTrue(field_lines, 'dump.cs must declare _isPlayerTank at 0x44')
 
+    def test_auto_aim_field_offset_documented(self):
+        """Auto aim also writes Tank.<IsCheatAutoAimEnabled> backing field at
+        instance offset 0x212 (dump.cs:9691) - a field offset, not an RVA."""
+        self.assertIn('kTankCheatAutoAimOffset = 0x212', self.native)
+        self.assertIn('SyncAutoAimField', self.native)
+        field_lines = [
+            (i + 1, l) for i, l in enumerate(self.lines)
+            if '<IsCheatAutoAimEnabled>k__BackingField; // 0x212' in l
+        ]
+        self.assertTrue(field_lines, 'dump.cs must declare the auto-aim field at 0x212')
+
 
 class MenuTest(unittest.TestCase):
     @classmethod
@@ -217,6 +242,21 @@ class LicenseWiringTest(unittest.TestCase):
             'LicenseClient declares a native method')
         self.assertIn('static native String nativeLicenseConfig', self.view_java)
 
+    def test_key_autosave_and_transient_grace(self):
+        # Auto-login: the accepted key is persisted and reused on initialize,
+        # so a relaunch never asks for the key again.
+        self.assertIn('PREF_KEY', self.license_java)
+        self.assertIn('saveKey(value)', self.license_java)
+        self.assertIn('getString(PREF_KEY, null)', self.license_java)
+        # Transient failures (timeouts, refused connections, 5xx, 429) must
+        # not end an authorized session; only a parsed server rejection may
+        # deauthorize. This is what used to reset every feature flag on the
+        # 5-minute refresh ("fitur kadang work kadang nggak").
+        self.assertIn('responseParsed', self.license_java)
+        self.assertIn('definitive', self.license_java)
+        self.assertIn('refreshAt = now + RETRY_MS', self.license_java)
+        self.assertIn('retryAt = now + RETRY_MS', self.license_java)
+
     def test_manifest_has_internet_but_no_launcher(self):
         self.assertIn('android.permission.INTERNET', self.manifest)
         self.assertNotIn('android.intent.category.LAUNCHER', self.manifest)
@@ -248,6 +288,15 @@ class LicenseWiringTest(unittest.TestCase):
         self.assertIn('hexPatches.TimerChestAvailable', body)
         self.assertIn('hexPatches.TimerChestTimeNeed', body)
         self.assertIn('hexPatches.NoInterstitial', body)
+        # Every No Ads patch must be restored when the license is lost.
+        for field in ('AdsDisabledFlag', 'NoAdsActiveFlag', 'NoRewarded',
+                      'CanShowAdOff', 'VideoUnavailable', 'NoAdsNecessary',
+                      'MaxInterNotReady', 'MaxShowInterRet',
+                      'MaxRewardedNotReady', 'MaxShowRewardedRet',
+                      'BannerShowRet', 'BannerLoadRet',
+                      'AdManagerBannerLoadRet'):
+            self.assertIn(f'hexPatches.{field}', body,
+                          f'{field} not restored on license loss')
         self.assertIn('isFreeChest = false', body)
         self.assertIn('isNoAds = false', body)
 
@@ -319,6 +368,12 @@ ValueHook<float> g_DamageMult(1.0f);
 ValueHook<bool> g_CooldownTurns(false);
 ValueHook<int> g_XpBoost(10);
 ValueHook<int> g_WalletCoinsHook(0);
+ValueHook<bool> g_AutoAim(false);
+std::atomic<bool> g_AutoAimFieldWritten{false};
+constexpr std::uintptr_t kTankCheatAutoAimOffset = 0x212;
+static bool FakeBoolGet(void*, const void*) {
+    return false;
+}
 std::atomic<int> g_QueuedCoins{-1};
 thread_local bool g_ApplyingCoins = false;
 typedef void (*CoinsChangeFn)(void* instance, int amount, const void* method);
@@ -476,6 +531,39 @@ static void FakeChangeExperience(void*, int delta, const void*) {
     assert(hook((void*)0x1, nullptr) == 2.0f);
 '''
         self._compile(['HookTankDamage'], main)
+
+    def test_hook_auto_aim_writes_backing_field(self):
+        """Auto aim must work even when il2cpp inlines the tiny getter: the
+        hook also writes Tank.<IsCheatAutoAimEnabled> at offset 0x212 while
+        the game is using the live player tank, and restores it on disable."""
+        main = r'''
+    alignas(16) unsigned char tank[0x220];
+    std::memset(tank, 0, sizeof(tank));
+    unsigned char* field = tank + kTankCheatAutoAimOffset;
+    auto hook = reinterpret_cast<bool (*)(void*, const void*)>(HookAutoAim);
+    g_AutoAim.original.store((void*)FakeBoolGet);
+    g_FakeIsPlayerTank = true;
+    // Disabled: original result, field untouched.
+    g_AutoAim.enabled = false;
+    assert(hook(tank, nullptr) == false);
+    assert(*field == 0);
+    // Enabled: returns true and writes the backing field to 1.
+    g_AutoAim.enabled = true;
+    assert(hook(tank, nullptr) == true);
+    assert(*field == 1);
+    // Disabled again: the field is restored on the next live call.
+    g_AutoAim.enabled = false;
+    assert(hook(tank, nullptr) == false);
+    assert(*field == 0);
+    // Enemy tank: the per-instance gate leaves the field untouched.
+    g_FakeIsPlayerTank = false;
+    g_AutoAim.enabled = true;
+    *field = 0;
+    assert(hook(tank, nullptr) == false);
+    assert(*field == 0);
+    g_AutoAim.enabled = false;
+'''
+        self._compile(['SyncAutoAimField', 'HookAutoAim'], main)
 
     def test_hook_cooldown_returns_zero_when_enabled(self):
         main = r'''

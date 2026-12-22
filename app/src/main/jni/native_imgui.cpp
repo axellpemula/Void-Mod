@@ -73,8 +73,24 @@ struct My_Patches {
     MemoryPatch TimerChestAvailable;
     // dump.cs:6718 ProposalManager.get_TimerChestTimeNeed -> return 0
     MemoryPatch TimerChestTimeNeed;
+    // No Ads group (docs/sweep-report.md): policy flags, manager gates and
+    // SDK entry points so no ad surface (interstitial, rewarded, banner)
+    // can render while the toggle is on.
     // dump.cs:51771 AdvertisingAccessPolicy.get_CanShowInterstitial -> false
     MemoryPatch NoInterstitial;
+    MemoryPatch AdsDisabledFlag;         // get_IsAdsDisabled -> true
+    MemoryPatch NoAdsActiveFlag;         // get_IsNoAdsActive -> true
+    MemoryPatch NoRewarded;              // get_CanShowRewarded -> false
+    MemoryPatch CanShowAdOff;            // AdvertisingManager.CanShowAd -> false
+    MemoryPatch VideoUnavailable;        // IsVideoAvailable -> false
+    MemoryPatch NoAdsNecessary;          // NecessaryGameData.IsNoAdsActive -> true
+    MemoryPatch MaxInterNotReady;        // IsInterstitialReady -> false
+    MemoryPatch MaxShowInterRet;         // ShowInterstitial -> ret
+    MemoryPatch MaxRewardedNotReady;     // IsRewardedAdReady -> false
+    MemoryPatch MaxShowRewardedRet;      // ShowRewardedAd -> ret
+    MemoryPatch BannerShowRet;           // ShowBannerView -> ret
+    MemoryPatch BannerLoadRet;           // BannerClient.LoadAd -> ret
+    MemoryPatch AdManagerBannerLoadRet;  // AdManagerBannerClient.LoadAd -> ret
 } hexPatches;
 bool isFreeChest = false;
 bool isNoAds = false;
@@ -187,6 +203,26 @@ bool CallIsPlayerTank(void* instance) {
     return original(instance, nullptr);
 }
 
+// Tank.<IsCheatAutoAimEnabled>k__BackingField (dump.cs:9691, instance offset
+// 0x212) - field offset, not an RVA. il2cpp may inline the tiny property
+// getter into the aiming code, which silently defeats a hook on the getter
+// alone, so the toggle also writes the backing field while the game is
+// actively using a live player Tank (only called from Tank hooks below,
+// never on a stale pointer).
+constexpr std::uintptr_t kTankCheatAutoAimOffset = 0x212;
+std::atomic<bool> g_AutoAimFieldWritten{false};
+
+void SyncAutoAimField(void* tank) {
+    if (!tank) return;
+    unsigned char* p = static_cast<unsigned char*>(tank) + kTankCheatAutoAimOffset;
+    if (g_AutoAim.enabled.load(std::memory_order_relaxed)) {
+        *p = 1;
+        g_AutoAimFieldWritten.store(true, std::memory_order_relaxed);
+    } else if (g_AutoAimFieldWritten.exchange(false, std::memory_order_relaxed)) {
+        *p = 0;
+    }
+}
+
 // Player HP: TankHealth.get_HealthPoints (dump.cs:34971, gap 36 -> hook).
 int HookTankHealthHP(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
@@ -202,7 +238,9 @@ int HookTankHP(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHPTankShadow));
     if (!original) return 0;
-    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+    bool isPlayer = instance && CallIsPlayerTank(instance);
+    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
 }
@@ -222,7 +260,9 @@ int HookTankMaxHP(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPTankShadow));
     if (!original) return 0;
-    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+    bool isPlayer = instance && CallIsPlayerTank(instance);
+    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
 }
@@ -260,11 +300,15 @@ float HookEnemyDamage(void* instance, const void* method) {
 }
 
 // Auto Aim: Tank.get_IsCheatAutoAimEnabled (dump.cs:9976, gap 8 -> hook).
+// The getter hook covers direct calls; SyncAutoAimField covers inlined reads
+// of the backing field (dump.cs:9691 offset 0x212).
 bool HookAutoAim(void* instance, const void* method) {
     using Original = bool (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoAim));
     if (!original) return false;
-    if (instance && g_AutoAim.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+    bool isPlayer = instance && CallIsPlayerTank(instance);
+    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer && g_AutoAim.enabled.load(std::memory_order_relaxed))
         return true;
     return original(instance, method);
 }
@@ -274,7 +318,9 @@ bool HookReadyShot(void* instance, const void* method) {
     using Original = bool (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_ReadyShot));
     if (!original) return false;
-    if (instance && g_ReadyShot.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+    bool isPlayer = instance && CallIsPlayerTank(instance);
+    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer && g_ReadyShot.enabled.load(std::memory_order_relaxed))
         return true;
     return original(instance, method);
 }
@@ -339,7 +385,9 @@ float HookShotSpeed(void* instance, const void* method) {
     using Original = float (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_ShotSpeed));
     if (!original) return 0.0f;
-    if (instance && g_ShotSpeed.enabled.load(std::memory_order_relaxed) && CallIsPlayerTank(instance))
+    bool isPlayer = instance && CallIsPlayerTank(instance);
+    if (isPlayer) SyncAutoAimField(instance);
+    if (isPlayer && g_ShotSpeed.enabled.load(std::memory_order_relaxed))
         return original(instance, method) * g_ShotSpeed.value.load(std::memory_order_relaxed);
     return original(instance, method);
 }
@@ -482,7 +530,11 @@ bool HookIsPlayerTankProbe(void* instance, const void* method) {
     using Original = bool (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_PlayerTankProbe));
     if (!original) return false;
-    return original(instance, method);
+    bool isPlayer = original(instance, method);
+    // The game is querying this exact instance right now, so it is safe to
+    // keep the auto-aim backing field in sync here (live object only).
+    if (isPlayer) SyncAutoAimField(instance);
+    return isPlayer;
 }
 
 // Do not read an RVA outside a readable executable libil2cpp mapping. This is
@@ -706,11 +758,24 @@ void DisableLicensedFeatures() {
     g_WalletCoinsHook.enabled = false;
     g_WalletGemsHook.enabled = false;
     g_XpBoost.enabled = false;
-    // Restore every patch (Free Chest group + No Ads).
+    // Restore every patch (Free Chest group + No Ads group).
     struct PatchState { bool* on; MemoryPatch* patch; };
     PatchState patches[] = {{&isFreeChest, &hexPatches.TimerChestAvailable},
                             {&isFreeChest, &hexPatches.TimerChestTimeNeed},
-                            {&isNoAds, &hexPatches.NoInterstitial}};
+                            {&isNoAds, &hexPatches.NoInterstitial},
+                            {&isNoAds, &hexPatches.AdsDisabledFlag},
+                            {&isNoAds, &hexPatches.NoAdsActiveFlag},
+                            {&isNoAds, &hexPatches.NoRewarded},
+                            {&isNoAds, &hexPatches.CanShowAdOff},
+                            {&isNoAds, &hexPatches.VideoUnavailable},
+                            {&isNoAds, &hexPatches.NoAdsNecessary},
+                            {&isNoAds, &hexPatches.MaxInterNotReady},
+                            {&isNoAds, &hexPatches.MaxShowInterRet},
+                            {&isNoAds, &hexPatches.MaxRewardedNotReady},
+                            {&isNoAds, &hexPatches.MaxShowRewardedRet},
+                            {&isNoAds, &hexPatches.BannerShowRet},
+                            {&isNoAds, &hexPatches.BannerLoadRet},
+                            {&isNoAds, &hexPatches.AdManagerBannerLoadRet}};
     for (auto& p : patches) {
         if (*p.on && p.patch->isValid() && p.patch->Restore()) {
             char* begin = reinterpret_cast<char*>(p.patch->get_TargetAddress());
@@ -933,10 +998,19 @@ void RenderUI() {
         PatchGroupCheckbox("Free Chest", &isFreeChest, chestPatches, 2);
         IntHookControl("XP Boost", "##xpboost", g_XpBoost);
     }
-    // Misc page: ads (client-only interstitial gate).
+    // Misc page: ads (policy + manager + SDK gates, client-only).
     if (g_SelectedPage == 4) {
-        PatchCheckbox("No Ads", &isNoAds, hexPatches.NoInterstitial);
-        ImGui::TextDisabled("Iklan selingan");
+        MemoryPatch* adPatches[] = {
+            &hexPatches.NoInterstitial, &hexPatches.AdsDisabledFlag,
+            &hexPatches.NoAdsActiveFlag, &hexPatches.NoRewarded,
+            &hexPatches.CanShowAdOff, &hexPatches.VideoUnavailable,
+            &hexPatches.NoAdsNecessary, &hexPatches.MaxInterNotReady,
+            &hexPatches.MaxShowInterRet, &hexPatches.MaxRewardedNotReady,
+            &hexPatches.MaxShowRewardedRet, &hexPatches.BannerShowRet,
+            &hexPatches.BannerLoadRet, &hexPatches.AdManagerBannerLoadRet};
+        PatchGroupCheckbox("No Ads", &isNoAds, adPatches,
+                           (int)(sizeof(adPatches) / sizeof(adPatches[0])));
+        ImGui::TextDisabled("Semua iklan (interstitial, rewarded, banner)");
     }
     ImGui::EndChild();
     ImGui::PopID();
@@ -1404,6 +1478,28 @@ void* hack_thread(void*) {
         hexPatches.TimerChestTimeNeed = MakePatch(0x51BB37C, "00 00 80 52 C0 03 5F D6");
         // dump.cs:51771 get_CanShowInterstitial -> return false (gap 24)
         hexPatches.NoInterstitial = MakePatch(0x516D750, "00 00 80 52 C0 03 5F D6");
+        // No Ads: policy layer (AdvertisingAccessPolicy / necessary-info).
+        // dump.cs:51765 get_IsAdsDisabled -> return true (gap 52)
+        hexPatches.AdsDisabledFlag = MakePatch(0x516D65C, "20 00 80 52 C0 03 5F D6");
+        // dump.cs:51768 get_IsNoAdsActive -> return true (gap 192)
+        hexPatches.NoAdsActiveFlag = MakePatch(0x516D690, "20 00 80 52 C0 03 5F D6");
+        // dump.cs:51774 get_CanShowRewarded -> return false (gap 40)
+        hexPatches.NoRewarded = MakePatch(0x516D768, "00 00 80 52 C0 03 5F D6");
+        // dump.cs:52047 AdvertisingManager.CanShowAd -> return false (gap 76)
+        hexPatches.CanShowAdOff = MakePatch(0x516E1A4, "00 00 80 52 C0 03 5F D6");
+        // dump.cs:52007 AdvertisingManager.IsVideoAvailable -> return false (gap 340)
+        hexPatches.VideoUnavailable = MakePatch(0x516E578, "00 00 80 52 C0 03 5F D6");
+        // dump.cs:52152 AdvertisingNecessaryGameData.get_IsNoAdsActive -> true (gap 20)
+        hexPatches.NoAdsNecessary = MakePatch(0x5172144, "20 00 80 52 C0 03 5F D6");
+        // AppLovin MAX SDK: readiness false + show methods no-op (gaps 288/436).
+        hexPatches.MaxInterNotReady = MakePatch(0x48ADCC8, "00 00 80 52 C0 03 5F D6");
+        hexPatches.MaxShowInterRet = MakePatch(0x48ADDE8, "C0 03 5F D6");
+        hexPatches.MaxRewardedNotReady = MakePatch(0x48AE170, "00 00 80 52 C0 03 5F D6");
+        hexPatches.MaxShowRewardedRet = MakePatch(0x48AE290, "C0 03 5F D6");
+        // Google Mobile Ads banner clients: never load or show (gaps 212/124).
+        hexPatches.BannerShowRet = MakePatch(0x4847434, "C0 03 5F D6");
+        hexPatches.BannerLoadRet = MakePatch(0x4846428, "C0 03 5F D6");
+        hexPatches.AdManagerBannerLoadRet = MakePatch(0x483EA90, "C0 03 5F D6");
         // A toggle is available only when every hook it depends on installed:
         // the four HP getters need the get_IsPlayerTank capture for the Tank
         // instances; cooldown/turn/wind/accuracy shadows mirror their primary.
