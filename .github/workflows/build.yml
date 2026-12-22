@@ -160,7 +160,7 @@ jobs:
               msg=$(tail -c 3000 "$RUNNER_TEMP/merge.log")
               msg=${msg//%/%25}
               msg=${msg//$'\n'/%0A}
-              msg=${msg//$'\r'/%0D)
+              msg=${msg//$'\r'/%0D}
               echo "::error::$msg"
             fi
           }

@@ -43,7 +43,7 @@ Secret yang dibutuhkan repo: `BASE_APK_URL`, `KEYSTORE_BASE64`,
 
 Login key dari panel dilakukan di dalam mod. Endpoint, slug (`tankstars`),
 versi (`0.2.0`) dan public key **hanya** ada di `app/src/main/jni/LicenseNative.cpp`
-di balik `AY_OBFUSCATE`, dibaca runtime lewat `nativeLicenseConfig` yang
+di balik `OBFUSCATE`, dibaca runtime lewat `nativeLicenseConfig` yang
 didaftarkan `RegisterNatives` di `JNI_OnLoad` - tidak ada satu pun literal
 tersebut di `classes.dex`. Public key saat ini **placeholder**; ganti dengan key
 panel yang asli sebelum dipakai produksi.

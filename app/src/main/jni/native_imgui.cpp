@@ -31,7 +31,7 @@
 #include "KittyMemory/MemoryPatch.h"
 
 // Registered in JNI_OnLoad; defined in LicenseNative.cpp. Holds every license
-// literal behind AY_OBFUSCATE so none of them can reach classes.dex.
+// literal behind OBFUSCATE so none of them can reach classes.dex.
 int RegisterLicenseNatives(JNIEnv* env);
 
 namespace {

@@ -198,10 +198,10 @@ class LicenseWiringTest(unittest.TestCase):
         self.assertEqual(code.count('nativeLicenseConfig('), 4)
 
     def test_native_holds_obfuscated_material(self):
-        self.assertIn('AY_OBFUSCATE', self.license_native)
+        self.assertIn('OBFUSCATE', self.license_native)
         self.assertIn('xlooppanelid.vercel.app/api/validate', self.license_native)
-        self.assertIn('AY_OBFUSCATE("tankstars")', self.license_native)
-        self.assertIn('AY_OBFUSCATE("0.2.0")', self.license_native)
+        self.assertIn('OBFUSCATE("tankstars")', self.license_native)
+        self.assertIn('OBFUSCATE("0.2.0")', self.license_native)
         self.assertIn('MCowBQYDK2Vw', self.license_native)
 
     def test_register_natives_called_from_jni_onload(self):

@@ -95,7 +95,7 @@ Kolom `Server-side?`: **client-only** = state online/PvP bisa di-set ulang serve
 
 - `app/src/main/jni/native_imgui.cpp`: seluruh tabel hook/patch Subway Surfers diganti target Tank Stars di atas. Pola yang **dipertahankan persis** (dicek md5 terhadap HEAD): `MakePatch`, `InstallValueHook`, `ValueHook<T>`, `GetHookOriginal`, `CallValueHook`, `IsExecutableTarget`, `g_HookInstallMutex`, `g_ContextMutex`, `hack_thread` (tunggu `isLibraryLoaded` → install di bawah mutex → `g_PatchesReady = true`), `RenderMenuBubble`, blok lisensi UI, seluruh JNI view (`nativeInit/Render/Resize/...`), `DisableLicensedFeatures` dipanggil dari `nativeLicenseState(false)`.
 - Setiap baris install membawa komentar `dump.cs:<baris>`.
-- `LicenseNative.cpp` (baru): endpoint, slug `tankstars`, versi `0.2.0`, public key (placeholder) dibungkus `AY_OBFUSCATE(...)`; getter `GetLicenseConfig` didaftarkan lewat `RegisterNatives` di `JNI_OnLoad` pada class `com.aide/imgui/ImGuiGLSurfaceView` (nama class dijaga keep-rule native methods). `Android.mk` menambah `LicenseNative.cpp`.
+- `LicenseNative.cpp` (baru): endpoint, slug `tankstars`, versi `0.2.0`, public key (placeholder) dibungkus `OBFUSCATE(...)`; getter `GetLicenseConfig` didaftarkan lewat `RegisterNatives` di `JNI_OnLoad` pada class `com.aide/imgui/ImGuiGLSurfaceView` (nama class dijaga keep-rule native methods). `Android.mk` menambah `LicenseNative.cpp`.
 - `ImGuiGLSurfaceView.java` menambah deklarasi `static native String nativeLicenseConfig(int index);` (tanpa simbol ekspor `Java_*`).
 
 Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
@@ -132,7 +132,7 @@ Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 3. Gap ketiga `MakePatch` ≥ 16 byte (172/280/24).
 4. Field `_isPlayerTank` = 0x44 ada di `dump.cs:34947` dan dipakai sebagai gate.
 5. Menu: 5 halaman + 15 label fitur ada; tidak ada sisa Subway (Jump No Limit, SYBO, Power-ups, ...); tidak ada label UI berisi RVA/il2cpp.
-6. Wiring lisensi: `LicenseClient.java` tanpa literal (endpoint/slug/key), 4× `nativeLicenseConfig`, `LicenseNative.cpp` berisi `AY_OBFUSCATE` untuk keempat material, `RegisterLicenseNatives(env)` dipanggil dari `JNI_OnLoad`, `LicenseClient` tidak mendeklarasikan native method, manifest tanpa LAUNCHER, proguard/gradle sesuai spesifikasi, `DisableLicensedFeatures` me-reset 27 flag + 3 patch + 2 antrean, gate `g_LicenseValid` berada sebelum blok halaman fitur.
+6. Wiring lisensi: `LicenseClient.java` tanpa literal (endpoint/slug/key), 4× `nativeLicenseConfig`, `LicenseNative.cpp` berisi `OBFUSCATE` untuk keempat material, `RegisterLicenseNatives(env)` dipanggil dari `JNI_OnLoad`, `LicenseClient` tidak mendeklarasikan native method, manifest tanpa LAUNCHER, proguard/gradle sesuai spesifikasi, `DisableLicensedFeatures` me-reset 27 flag + 3 patch + 2 antrean, gate `g_LicenseValid` berada sebelum blok halaman fitur.
 7. Harness g++ (badan hook asli dikompilasi terhadap mock): bypass `ApplyHit` (disabled → damage diteruskan; enabled+pemain → 0; enabled+musuh → diteruskan), antrean wallet (`ChangeCurrency(delta)` + drain + re-read + guard re-entransi), kelipatan XP (positif ×N, negatif lewat, clamp INT_MAX), kelipatan Damage (gate pemain), `CooldownTurns` → 0 saat aktif / nilai asli saat nonaktif.
 
 `git diff --check` → bersih.
@@ -167,7 +167,7 @@ Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 | File | Perubahan |
 |---|---|
 | `app/src/main/jni/native_imgui.cpp` | tabel hook/patch + halaman menu + `DisableLicensedFeatures` diganti target Tank Stars; `JNI_OnLoad` memanggil `RegisterLicenseNatives` |
-| `app/src/main/jni/LicenseNative.cpp` | **baru** - material lisensi `AY_OBFUSCATE` + `RegisterNatives` |
+| `app/src/main/jni/LicenseNative.cpp` | **baru** - material lisensi `OBFUSCATE` + `RegisterNatives` |
 | `app/src/main/jni/Android.mk` | sumber `LicenseNative.cpp` |
 | `app/src/main/java/com/aide/imgui/ImGuiGLSurfaceView.java` | deklarasi `nativeLicenseConfig(int)` |
 | `app/src/main/java/com/aide/imgui/LicenseClient.java` | literal endpoint/slug/versi/key → getter native |

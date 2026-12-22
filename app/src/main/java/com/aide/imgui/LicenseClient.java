@@ -23,7 +23,7 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** Signed online license session. Keys are held in process memory only. */
 final class LicenseClient {
-    // Resolved at runtime from LicenseNative.cpp (AY_OBFUSCATE) through the
+    // Resolved at runtime from LicenseNative.cpp (OBFUSCATE) through the
     // registered native getter. No endpoint, slug, version or key literal
     // exists in this file - R8 may rename this class freely (CI gate: no
     // "LicenseClient", endpoint host, /api/validate, MCow prefix or slug

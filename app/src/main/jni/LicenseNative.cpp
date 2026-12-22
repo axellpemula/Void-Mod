@@ -1,4 +1,4 @@
-// LicenseNative.cpp - every license material lives here behind AY_OBFUSCATE.
+// LicenseNative.cpp - every license material lives here behind OBFUSCATE.
 // LicenseClient.java reads these values through the registered native getter,
 // so the endpoint, slug, tool version and public key can never appear as a
 // string inside classes.dex (CI gate scans the dex for exactly those values).
@@ -14,18 +14,18 @@ jstring GetLicenseConfig(JNIEnv* env, jclass, jint which) {
     const char* value = nullptr;
     switch (which) {
         case 0:
-            value = AY_OBFUSCATE("https://xlooppanelid.vercel.app/api/validate");
+            value = OBFUSCATE("https://xlooppanelid.vercel.app/api/validate");
             break;
         case 1:
-            value = AY_OBFUSCATE("tankstars");
+            value = OBFUSCATE("tankstars");
             break;
         case 2:
-            value = AY_OBFUSCATE("0.2.0");
+            value = OBFUSCATE("0.2.0");
             break;
         case 3:
             // PLACEHOLDER: replace with the real panel public key before
             // production use (user-provided placeholder for this build).
-            value = AY_OBFUSCATE("MCowBQYDK2VwAyEAKgIC1sJK8ls/kT0dYZTpJkHb6Imjp0knnY/mn6FkOb4=");
+            value = OBFUSCATE("MCowBQYDK2VwAyEAKgIC1sJK8ls/kT0dYZTpJkHb6Imjp0knnY/mn6FkOb4=");
             break;
         default:
             break;
