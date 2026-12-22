@@ -51,6 +51,13 @@ android {
             path 'src/main/jni/Android.mk'
         }
     }
+
+    lint {
+        // The mod APK is only a carrier: dex + .so are merged into the game
+        // APK, whose manifest/targetSdk wins. Play-target lint rules do not
+        // apply to this intermediate build (compileSdk/AGP/NDK stay untouched).
+        disable 'ExpiredTargetSdkVersion'
+    }
 }
 
 dependencies {
