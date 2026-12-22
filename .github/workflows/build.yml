@@ -71,7 +71,17 @@ jobs:
             gradle wrapper --gradle-version 7.6
             chmod +x gradlew
             # Signing is applied only when KEYSTORE_BASE64 etc. are present.
-            ./gradlew --no-daemon assembleRelease
+            # Retry: Maven Central occasionally answers 429 to hosted runners.
+            attempt=0
+            until ./gradlew --no-daemon assembleRelease; do
+              attempt=$((attempt + 1))
+              if [ "$attempt" -ge 3 ]; then
+                echo "Gradle failed after $attempt attempts"
+                exit 1
+              fi
+              echo "Gradle attempt $attempt failed (likely transient dependency fetch) - retrying in 30s"
+              sleep 30
+            done
           } 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: License assertion - fail if any secret string reached classes.dex
         shell: bash
