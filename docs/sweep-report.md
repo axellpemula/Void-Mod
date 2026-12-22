@@ -137,6 +137,26 @@ Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 
 `git diff --check` → bersih.
 
+## Hasil CI (final)
+
+| Run | Trigger | Hasil |
+|---|---|---|
+| 51125496577 | pull_request #1 | build gagal: `AY_OBFUSCATE` → diganti `OBFUSCATE` (6 file) |
+| 51127460461 | pull_request #1 | build gagal: sintaks R8 eddsa rule |
+| 51128252277 | pull_request #1 | build gagal: lintVital ExpiredTargetSdkVersion → lint disable |
+| 51129146762 | pull_request #1 | build gagal: Maven Central 429 (transient) |
+| 51130143853 | pull_request #1 | build + gate lisensi lulus; gagal di dexdump check |
+| 51131694439 | pull_request #1 | **build hijau** (dexcheck: raw string-pool fallback); PR #1 di-merge |
+| 51132507003 | dispatch main | build hijau; merge gagal: sdkmanager butuh Java 17 |
+| 51134402355 | dispatch main | merge gagal: glob `mod-out/*.apk` salah (artifact v4 pakai LCA path) |
+| **51136500902** | **dispatch main** | **build ✓ + merge ✓ — APK final signed & verified** |
+
+Artifacts run 51136500902:
+- `Mod-Void-release-15` (570.626 byte): `app-release-unsigned.apk` + **`mapping.txt`** (retensi 14 hari).
+- `TankStars-Mod-final-15` (**130.786.787 byte**): APK Tank Stars + mod ter-merge, **ter-sign + `apksigner verify --print-certs`** (retensi 30 hari).
+
+Pipeline merge yang terbukti di CI: base APK 183 MB dari `BASE_APK_URL` → audit Fase 0 (241 export `il2cpp_*`, `lib/arm64-v8a/libil2cpp.so` ada) → apktool 2.9.3 (sha256 cocok) → patch `onCreate` launcher `UnityPlayerActivity` (smali_classes10) → rebuild (fallback aapt1) → inject dex mod di indeks bebas + `lib/arm64-v8a/libnative_imgui.so` → `zipalign -p 4` → `apksigner` → verify.
+
 ## Sisa risiko
 
 - **R1 - Belum diuji di perangkat.** Semua verifikasi bersifat static/harness. Uji perangkat wajib sebelum klaim bekerja (langkah di bawah).
