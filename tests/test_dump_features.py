@@ -116,7 +116,7 @@ class DumpTargetsTest(unittest.TestCase):
         used = set()
         for pattern in (
             r'InstallValueHook\([^,]+,\s*(0x[0-9A-Fa-f]+)',
-            r'MakePatch\((0x[0-9A-Fa-f]+)',
+            r'(?:MakePatch|RetryPatch)\((0x[0-9A-Fa-f]+)',
             r'getAbsoluteAddress\("libil2cpp\.so",\s*(0x[0-9A-Fa-f]+)\)',
         ):
             used.update(re.findall(pattern, self.native))
@@ -128,7 +128,7 @@ class DumpTargetsTest(unittest.TestCase):
 
     def test_patch_gaps_at_least_16_bytes(self):
         """MakePatch is only safe when the next method starts >= 16 bytes away."""
-        patch_rvas = [int(r, 16) for r in re.findall(r'MakePatch\((0x[0-9A-Fa-f]+)', self.native)]
+        patch_rvas = [int(r, 16) for r in re.findall(r'(?:MakePatch|RetryPatch)\((0x[0-9A-Fa-f]+)', self.native)]
         self.assertGreaterEqual(len(patch_rvas), 3, 'expected the 3 Tank Stars patches')
         for rva in patch_rvas:
             with self.subTest(rva=hex(rva)):
@@ -149,6 +149,35 @@ class DumpTargetsTest(unittest.TestCase):
             if '_isPlayerTank; // 0x44' in l
         ]
         self.assertTrue(field_lines, 'dump.cs must declare _isPlayerTank at 0x44')
+
+    def test_install_retry_and_availability_recompute(self):
+        """Hook/patch installs can fail transiently during game boot (mmap,
+        mprotect, unreadable maps) and CustomHook's near-veneer choice varies
+        per launch - that is why a different set of toggles used to stay grey.
+        Every failure must be queued, retried, and re-chained via
+        FinalizeAvailability (raw `installed` flag, not the chained
+        `available`)."""
+        self.assertIn('g_InstallRetries', self.native)
+        self.assertIn('bool installed = false', self.native)
+        self.assertIn('RetryPatch(', self.native)
+        self.assertIn('FinalizeAvailability()', self.native)
+        self.assertIn('all deferred installs completed', self.native)
+        # Sentinel: the first pass waits until a high RVA is executable.
+        self.assertIn('IsExecutableTarget(top, 20)', self.native)
+        # The chain is recomputed from raw install results (idempotent).
+        match = re.search(r'void FinalizeAvailability\(\) \{(.*?)\n\}', self.native, re.S)
+        self.assertIsNotNone(match, 'FinalizeAvailability not found')
+        body = match.group(1)
+        for group in ('g_TankHP', 'g_CooldownTurns', 'g_TurnRemaining', 'g_NoWind',
+                      'g_BotAccuracySvc', 'g_DamageMult', 'g_AutoAim',
+                      'g_ReadyShot', 'g_ShotSpeed'):
+            self.assertIn(f'{group}.available = {group}.installed', body,
+                          f'{group} chain not recomputed from installed')
+        # Retry loop must run after the first pass and re-chain every round.
+        retry_at = self.native.find('for (int round = 0; round < 20')
+        self.assertNotEqual(retry_at, -1, 'retry loop missing')
+        rechain_at = self.native.find('FinalizeAvailability();', retry_at)
+        self.assertNotEqual(rechain_at, -1, 'retry loop must re-chain availability')
 
     def test_auto_aim_field_offset_documented(self):
         """Auto aim also writes Tank.<IsCheatAutoAimEnabled> backing field at

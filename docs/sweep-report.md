@@ -200,6 +200,51 @@ Verifikasi: `tests/test_dump_features.py` **24/24** (target14 patch No Ads
 cocok 1 baris di kelas benar; gap ≥16; offset 0x212; harness `SyncAutoAimField`
 bypass/aktif/gate musuh; auto-save + grace transient ter-assert).
 
+## Perbaikan rilis 3 (bug ke-6: toggle redup nondeterministik)
+
+**Gejala:** beberapa fitur kadang tidak bisa diaktifkan (UI agak redup),
+daftar fitur yang kena berbeda tiap launch; relog membantu sebagian.
+
+**Akar (audit CustomHook + `hack_thread`):** setiap hook/patch dipasang
+**sekali jalan** saat `libil2cpp.so` terdeteksi, tanpa retry:
+
+- CustomHook mencoba veneer near (`B` 4-byte) lalu jatuh ke stub absolut
+  (16/20 byte). Pilihan tiap launch bergantung keberuntungan `mmap` +
+  tekanan memori saat boot game → **pasangan prolog <20 byte** (gap 8/16)
+  bisa bertabrakan saat fallback → `UNSAFE`/prolog rusak → fitur gagal;
+- `mmap`/`mprotect`/`/proc/self/maps` transient saat boot → `NOMEM`,
+  `PROTECT`, atau target belum `executable` → pass pertama melewatkan
+  target;
+- `available` (alias abu UI) di-chain satu kali → satu kegagalan
+  mengabukan seluruh grup tanpa pemulihan.
+
+**Fix di `native_imgui.cpp` (tanpa menyentuh `jni/CustomHook/`):**
+
+1. **Sentinel**: tunggu maks30 detik sampai RVA tertinggi yang di-hook
+   (`0x53B13CC`) benar-benar berada di region executable yang terbaca —
+   pass pertama tidak lagi jalan saat peta belum siap.
+2. **`TryInstallValueHook` + antrean `g_InstallRetries`**: setiap hook
+   yang gagal (atau target belum siap) didaftarkan untuk dicoba ulang;
+   `RetryPatch` melakukan hal sama untuk patch konstan (Free Chest/No
+   Ads tetap melepas antreannya saat toggle aktif).
+3. **`ValueHook.installed` + `FinalizeAvailability()`**: rantai
+   `available` dihitung ulang dari hasil mentah, idempotent — dipanggil
+   setelah pass pertama dan setiap ronde retry, sehingga hook yang baru
+   berhasil meng-un-grey seluruh grupnya.
+4. **Loop retry**: hingga20 ronde, jeda1 detik, kunci per-uptemuan
+   (`g_ContextMutex` → `g_HookInstallMutex`, urutan sama dengan pass
+   pertama). Tiap percobaan **me-roll ulang** keputusan veneer CustomHook,
+   sehingga tumpang-tindih prolog gap8/16 pada launch pertama sembuh saat
+   percobaan kedua memperoleh halaman near4-byte. Sisa gagal dicatat
+   `LOGE` - tanpa jalan pintas, tanpa mengubah urutan install.
+
+Aturan misi tetap: **gap<16 → hook** (cooldown tidak dikonversi ke
+patch).
+
+Verifikasi: `tests/test_dump_features.py` **25/25** (target, gap ≥16,
+offset 0x212, harness, auto-save, plus cakupan retry/sentinel/`installed`);
+`git diff --check` tetap bersih.
+
 ## Sisa risiko
 
 - **R1 - Belum diuji di perangkat.** Semua verifikasi bersifat static/harness. Uji perangkat wajib sebelum klaim bekerja (langkah di bawah).
