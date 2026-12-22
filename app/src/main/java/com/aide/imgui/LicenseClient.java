@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Base64;
+import android.util.Log;
 import net.i2p.crypto.eddsa.EdDSAEngine;
 import net.i2p.crypto.eddsa.EdDSAPublicKey;
 import java.security.spec.X509EncodedKeySpec;
@@ -43,10 +44,13 @@ final class LicenseClient {
     private static final long RETRY_MS = 30 * 1000L;
     private static final String PREFS_NAME = "mod_cfg";
     private static final String PREF_KEY = "saved_key";
+    // Logcat tag shared with the IME retry diagnostics; never log key material.
+    private static final String TAG = "VoidMod";
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor();
     private static final java.util.concurrent.ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static Context app;
     private static String key;
+    private static String pendingLogin; // tap queued while a request is in flight
     private static boolean authorized, inFlight;
     private static long generation, deadline = Long.MAX_VALUE, refreshAt, retryAt;
 
@@ -60,28 +64,37 @@ final class LicenseClient {
             key = saved;
             authorized = false;
             generation++;
-            startRequest(generation, saved);
+            Log.i(TAG, "auto-login: stored key found, validating");
+            startRequest(generation, saved, false);
         }
     }
 
     static synchronized void login(String input) {
-        if (app == null || inFlight) return;
+        if (app == null) return;
         String clean = input == null ? "" : input.trim().toUpperCase(Locale.ROOT);
         if (!clean.matches("[A-Z0-9-]{6,128}")) {
             WORKER.execute(() -> ImGuiGLSurfaceView.licenseState(false, "Format key tidak valid", 0, 0));
+            return;
+        }
+        if (inFlight) {
+            // Never drop a login tap: cancel the in-flight request (stale
+            // answers are ignored via generation) and submit right after it.
+            generation++;
+            pendingLogin = clean;
+            Log.i(TAG, "login queued behind in-flight request");
             return;
         }
         key = clean;
         authorized = false;
         retryAt = 0;
         generation++;
-        startRequest(generation, clean);
+        startRequest(generation, clean, true);
     }
 
-    private static synchronized void startRequest(long token, String value) {
+    private static synchronized void startRequest(long token, String value, boolean userTyped) {
         if (inFlight) return;
         inFlight = true;
-        WORKER.execute(() -> validate(token, value));
+        WORKER.execute(() -> validate(token, value, userTyped));
     }
 
     private static synchronized void tick() {
@@ -91,7 +104,7 @@ final class LicenseClient {
             // keep retrying so a temporary outage never traps the user on the
             // login screen with a valid key.
             if (key != null && retryAt > 0 && now >= retryAt && !inFlight) {
-                startRequest(generation, key);
+                startRequest(generation, key, false);
             }
             return;
         }
@@ -100,7 +113,7 @@ final class LicenseClient {
             clearSavedKey();
             ImGuiGLSurfaceView.licenseState(false, "Key kedaluwarsa", 0, 0);
         } else if (now >= refreshAt && !inFlight && key != null) {
-            startRequest(generation, key);
+            startRequest(generation, key, false);
         }
     }
 
@@ -108,17 +121,26 @@ final class LicenseClient {
         return app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
+    // commit() (not apply()): the key must be on disk before the UI reports
+    // success - an async write can be lost if the game process is killed
+    // right after login.
     private static void saveKey(String value) {
         try {
-            prefs().edit().putString(PREF_KEY, value).apply();
-        } catch (RuntimeException ignored) {
+            if (prefs().edit().putString(PREF_KEY, value).commit()) {
+                Log.i(TAG, "license key saved");
+            } else {
+                Log.w(TAG, "license key save failed (disk write)");
+            }
+        } catch (RuntimeException e) {
             // Persistence is best effort; the in-memory session still works.
+            Log.w(TAG, "license key save error: " + e.getMessage());
         }
     }
 
     private static void clearSavedKey() {
         try {
-            prefs().edit().remove(PREF_KEY).apply();
+            prefs().edit().remove(PREF_KEY).commit();
+            Log.i(TAG, "license key cleared");
         } catch (RuntimeException ignored) {
         }
     }
@@ -143,7 +165,7 @@ final class LicenseClient {
         }
     }
 
-    private static void validate(long token, String value) {
+    private static void validate(long token, String value, boolean userTyped) {
         HttpsURLConnection conn = null;
         final long started = SystemClock.elapsedRealtime();
         // Set once the server answered with a parseable body: only then is a
@@ -204,6 +226,7 @@ final class LicenseClient {
                 retryAt = 0;
                 authorized = true;
                 saveKey(value);
+                Log.i(TAG, "license ok, session active");
                 ImGuiGLSurfaceView.licenseState(true, "OK", expires, remaining);
             }
         } catch (Exception ex) {
@@ -215,16 +238,23 @@ final class LicenseClient {
                 boolean definitive = responseParsed && statusCode >= 0 &&
                         statusCode < 500 && statusCode != 429;
                 if (definitive) {
-                    // The server actively rejected the key: drop the session
-                    // and forget the stored copy only if it is the one that
-                    // just failed.
+                    // The server actively rejected the key: drop the session.
+                    // The stored copy is forgotten only for an explicit expiry
+                    // or when the user just typed this key - an auto-login hit
+                    // by an infra-style rejection must keep the saved key so
+                    // auto-login survives the next launch.
+                    Log.w(TAG, "license rejected: " + reason + (userTyped ? " (manual)" : " (auto)"));
                     authorized = false; key = null; retryAt = 0;
-                    String saved = null;
-                    try { saved = prefs().getString(PREF_KEY, null); } catch (RuntimeException ignored) {}
-                    if (saved != null && saved.equals(value)) clearSavedKey();
+                    boolean forget = userTyped || "key_expired".equals(reason);
+                    if (forget) {
+                        String saved = null;
+                        try { saved = prefs().getString(PREF_KEY, null); } catch (RuntimeException ignored) {}
+                        if (saved != null && saved.equals(value)) clearSavedKey();
+                    }
                     ImGuiGLSurfaceView.licenseState(false, reason, 0, 0);
                 } else {
                     // Transient: keep the active session and the stored key.
+                    Log.i(TAG, "license transient: " + reason + ", retry in 30s");
                     if (authorized) {
                         refreshAt = now + RETRY_MS;
                     } else {
@@ -235,7 +265,22 @@ final class LicenseClient {
             }
         } finally {
             if (conn != null) conn.disconnect();
-            synchronized (LicenseClient.class) { inFlight = false; }
+            synchronized (LicenseClient.class) {
+                inFlight = false;
+                if (pendingLogin != null) {
+                    // A tap arrived while the previous request ran: the
+                    // generation bump above already invalidated it, so this
+                    // key now becomes the active request.
+                    String queued = pendingLogin;
+                    pendingLogin = null;
+                    key = queued;
+                    authorized = false;
+                    retryAt = 0;
+                    generation++;
+                    Log.i(TAG, "login queue flushed");
+                    startRequest(generation, queued, true);
+                }
+            }
         }
     }
 }

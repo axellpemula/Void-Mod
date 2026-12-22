@@ -150,6 +150,22 @@ class DumpTargetsTest(unittest.TestCase):
         ]
         self.assertTrue(field_lines, 'dump.cs must declare _isPlayerTank at 0x44')
 
+    def test_damage_field_sync_wiring(self):
+        """Damage must survive il2cpp inlining the getter: the hook writes
+        Tank.<DamageMultiplier> (dump.cs:9681, offset 0x204) through
+        SyncDamageField at every live player-tank site, and the getter
+        returns the absolute base x slider (never original x slider, which
+        would double with the synced field)."""
+        self.assertIn('kTankDamageMultOffset = 0x204', self.native)
+        self.assertIn('dump.cs:9681', self.native)
+        self.assertIn('void SyncDamageField', self.native)
+        # Every auto-aim sync site must also sync the damage field.
+        self.assertGreaterEqual(self.native.count('SyncDamageField(instance)'), 7)
+        # The getter hook must not compound with the field write.
+        self.assertNotIn('original(instance, method) * g_DamageMult.value',
+                         self.native)
+        self.assertIn('g_DamageSyncBase.load(std::memory_order_relaxed) *', self.native)
+
     def test_install_retry_and_availability_recompute(self):
         """Hook/patch installs can fail transiently during game boot (mmap,
         mprotect, unreadable maps) and CustomHook's near-veneer choice varies
@@ -286,6 +302,32 @@ class LicenseWiringTest(unittest.TestCase):
         self.assertIn('refreshAt = now + RETRY_MS', self.license_java)
         self.assertIn('retryAt = now + RETRY_MS', self.license_java)
 
+    def test_autosave_survives_relaunch(self):
+        """Auto-save must be durable and self-healing: commit() (not the
+        async apply) so a kill right after login cannot lose the key, a login
+        tap during an in-flight auto-login is queued instead of dropped, and
+        an auto-login rejected for infra reasons must not wipe the stored
+        key (only key_expired or a user-typed rejection may)."""
+        # Durable writes.
+        self.assertIn('putString(PREF_KEY, value).commit()', self.license_java)
+        self.assertIn('remove(PREF_KEY).commit()', self.license_java)
+        # Queued login tap: never silently dropped while inFlight.
+        self.assertIn('pendingLogin', self.license_java)
+        self.assertIn('login queued behind in-flight request', self.license_java)
+        self.assertIn('login queue flushed', self.license_java)
+        # Storage key policy: forget only on expiry or user-typed rejection.
+        self.assertIn('"key_expired".equals(reason)', self.license_java)
+        self.assertIn('boolean forget = userTyped ||', self.license_java)
+        # Auto-login marks the request (userTyped=false) and is observable in
+        # logcat without ever logging key material.
+        self.assertIn('startRequest(generation, saved, false)', self.license_java)
+        self.assertIn('private static final String TAG = "VoidMod"', self.license_java)
+        self.assertIn('auto-login: stored key found', self.license_java)
+        self.assertNotRegex(
+            self.license_java,
+            r'Log\.[wi]\(TAG,[^;]*\+\s*(value|key|clean|queued|saved)\b',
+            'logcat must never carry key material')
+
     def test_manifest_has_internet_but_no_launcher(self):
         self.assertIn('android.permission.INTERNET', self.manifest)
         self.assertNotIn('android.intent.category.LAUNCHER', self.manifest)
@@ -400,6 +442,10 @@ ValueHook<int> g_WalletCoinsHook(0);
 ValueHook<bool> g_AutoAim(false);
 std::atomic<bool> g_AutoAimFieldWritten{false};
 constexpr std::uintptr_t kTankCheatAutoAimOffset = 0x212;
+constexpr std::uintptr_t kTankDamageMultOffset = 0x204;
+std::atomic<void*> g_DamageSyncTank{nullptr};
+std::atomic<float> g_DamageSyncBase{1.0f};
+std::atomic<bool> g_DamageFieldWritten{false};
 static bool FakeBoolGet(void*, const void*) {
     return false;
 }
@@ -544,22 +590,41 @@ static void FakeChangeExperience(void*, int delta, const void*) {
         self._compile(['HookChangeExperience'], main)
 
     def test_hook_tank_damage_multiplier_with_player_gate(self):
+        """Getter hook + backing-field sync: while enabled the hook returns
+        base x slider (base captured from Tank offset 0x204) and writes the
+        same product into the field for inlined readers; on disable the
+        captured base is restored - never original() x slider, which would
+        compound with the synced field."""
         main = r'''
+    alignas(16) unsigned char tank[0x220];
+    std::memset(tank, 0, sizeof(tank));
+    float* field = reinterpret_cast<float*>(tank + kTankDamageMultOffset);
+    *field = 2.0f; // per-tank base multiplier
     auto hook = reinterpret_cast<float (*)(void*, const void*)>(HookTankDamage);
     g_DamageMult.original.store((void*)FakeFloatGet);
     g_DamageMult.value = 3.0f;
-    // Disabled: original value (bypass).
-    g_DamageMult.enabled = false;
     g_FakeIsPlayerTank = true;
-    assert(hook((void*)0x1, nullptr) == 2.0f);
-    // Enabled on the player tank: multiplied.
+    // Disabled: original value (bypass), field untouched.
+    g_DamageMult.enabled = false;
+    assert(hook(tank, nullptr) == 2.0f);
+    assert(*field == 2.0f);
+    // Enabled on the player tank: base x slider, field synced for inlined
+    // readers (2.0 x 3 = 6.0, not original 2.0 x 3 through both paths).
     g_DamageMult.enabled = true;
-    assert(hook((void*)0x1, nullptr) == 6.0f);
-    // Enabled on another tank: untouched (gate).
+    assert(hook(tank, nullptr) == 6.0f);
+    assert(*field == 6.0f);
+    // Disabled again: the captured base is restored on the next live call.
+    g_DamageMult.enabled = false;
+    assert(hook(tank, nullptr) == 2.0f);
+    assert(*field == 2.0f);
+    // Enemy tank: the per-instance gate leaves the field untouched.
     g_FakeIsPlayerTank = false;
-    assert(hook((void*)0x1, nullptr) == 2.0f);
+    g_DamageMult.enabled = true;
+    assert(hook(tank, nullptr) == 2.0f);
+    assert(*field == 2.0f);
+    g_DamageMult.enabled = false;
 '''
-        self._compile(['HookTankDamage'], main)
+        self._compile(['SyncDamageField', 'HookTankDamage'], main)
 
     def test_hook_auto_aim_writes_backing_field(self):
         """Auto aim must work even when il2cpp inlines the tiny getter: the
@@ -592,7 +657,7 @@ static void FakeChangeExperience(void*, int delta, const void*) {
     assert(*field == 0);
     g_AutoAim.enabled = false;
 '''
-        self._compile(['SyncAutoAimField', 'HookAutoAim'], main)
+        self._compile(['SyncAutoAimField', 'SyncDamageField', 'HookAutoAim'], main)
 
     def test_hook_cooldown_returns_zero_when_enabled(self):
         main = r'''
