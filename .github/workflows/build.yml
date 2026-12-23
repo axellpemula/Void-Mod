@@ -337,7 +337,7 @@ jobs:
           } 2>&1 | tee "$RUNNER_TEMP/merge.log"
       - uses: actions/upload-artifact@v4
         with:
-          name: TankStars-Mod-final-${{ github.run_number }}
+          name: Mod-Void-Game-final-${{ github.run_number }}
           path: final.apk
           if-no-files-found: error
           retention-days: 30
