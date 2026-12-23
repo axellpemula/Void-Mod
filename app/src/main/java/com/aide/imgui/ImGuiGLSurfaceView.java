@@ -1065,15 +1065,6 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
             int action = nativeLicenseAction(view.viewId);
             if (action == 1) view.licensePaste();
             else if (action == 2) licenseLogin(nativeLicenseKey(view.viewId));
-            // Settings > Config: move export/import payloads via clipboard.
-            int config = nativeConfigAction(view.viewId);
-            if (config == 1) {
-                String exported = nativeConfigText(view.viewId);
-                if (exported != null && !exported.isEmpty()) view.copyToClipboard(exported);
-            } else if (config == 2) {
-                String imported = view.readClipboard();
-                nativeConfigImport(view.viewId, imported != null ? imported : "");
-            }
         }
     }
 
@@ -1093,32 +1084,10 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
     static void licenseState(boolean valid, String message, long expiry, long remaining) {
         nativeLicenseState(valid, message, expiry, remaining);
     }
-    // Settings > Config: clipboard helpers for export/import (no storage
-    // permissions needed; called from the render thread next to the poll).
-    private void copyToClipboard(String text) {
-        android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
-                getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("voidmod", text));
-        }
-    }
-    private String readClipboard() {
-        android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
-                getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard == null || !clipboard.hasPrimaryClip()) return null;
-        android.content.ClipData clip = clipboard.getPrimaryClip();
-        if (clip == null || clip.getItemCount() == 0) return null;
-        CharSequence text = clip.getItemAt(0).coerceToText(getContext());
-        return text != null ? text.toString() : null;
-    }
     private static native int nativeLicenseAction(long viewId);
     private static native String nativeLicenseKey(long viewId);
     private static native void nativeLicenseState(boolean valid, String message, long expiry, long remaining);
     private static native void nativeLicensePaste(long viewId, String text);
-    // Config handshake with native_imgui.cpp (Settings page).
-    private static native int nativeConfigAction(long viewId);
-    private static native String nativeConfigText(long viewId);
-    private static native void nativeConfigImport(long viewId, String text);
 
     // Registered from JNI_OnLoad (RegisterNatives) - not an exported Java_*
     // symbol. LicenseClient reads endpoint/slug/version/key through this so
