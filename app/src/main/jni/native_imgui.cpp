@@ -153,6 +153,9 @@ ValueHook<float> g_WindPhysics(0.0f);     // dump.cs:12239 shadow
 ValueHook<float> g_WindContext(0.0f);     // dump.cs:74484 shadow
 ValueHook<float> g_BotAccuracySvc(0.0f);  // dump.cs:71104 (UI-bound primary)
 ValueHook<float> g_BotAccuracyData(0.0f); // dump.cs:71893 shadow (struct)
+ValueHook<float> g_MoveSpeed(1.0f);     // dump.cs:10342 TankEngine.speed (field sync)
+ValueHook<bool> g_InfiniteFuel(false);  // dump.cs:10352 gasReducePerSecond (field sync)
+ValueHook<float> g_MoveSpeedGet(1.0f);  // dump.cs:10442 get_Speed (getter belt)
 
 // Economy page --------------------------------------------------------------
 // Wallet writes use direct CoinsWallet/GemsWallet.ChangeCurrency pointers
@@ -273,6 +276,95 @@ bool HasFreshHealthCapture() {
     return false;
 }
 
+// --- Mobility sync: TankEngine field writes from the player-gate hooks ----
+// Infinite Fuel / Move Speed rewrite engine fields on every player-tank
+// observation (same backing-field pattern as the auto-aim sync, so tiny
+// inlined getters cannot defeat them) and restore on disable.
+constexpr std::uintptr_t kTankEngineOffset = 0xA8;          // Tank._engine (dump.cs:9633)
+constexpr std::uintptr_t kEngineSpeedOffset = 0x28;         // speed (dump.cs:10342)
+constexpr std::uintptr_t kEngineDefaultSpeedOffset = 0x4C;  // _defaultSpeed (dump.cs:10358)
+constexpr std::uintptr_t kEngineReduceOffset = 0x3C;        // gasReducePerSecond (dump.cs:10352)
+constexpr std::uintptr_t kEngineNeedReduceOffset = 0xF7;    // IsNeedReduceFuel (dump.cs:10387)
+constexpr std::uintptr_t kEngineTankOffset = 0x60;          // TankEngine._tank (dump.cs:10361)
+
+struct EngineSyncState {
+    void* engine = nullptr;
+    float speed = 0.0f;
+    float dflt = 0.0f;
+    float reduce = 0.0f;
+    bool saved = false;
+    bool modified = false;
+};
+EngineSyncState g_EngineSync; // game-thread hooks only
+
+void SyncEngineFields(void* tank) {
+    if (!tank) return;
+    void* engine = nullptr;
+    std::memcpy(&engine, static_cast<unsigned char*>(tank) + kTankEngineOffset, sizeof(void*));
+    if (!engine) return;
+    unsigned char* e = static_cast<unsigned char*>(engine);
+    if (g_EngineSync.engine != engine) {
+        // Fresh engine (first sight or new match): pristine values, because
+        // this sync only ever writes the player's own engine.
+        g_EngineSync.engine = engine;
+        std::memcpy(&g_EngineSync.speed, e + kEngineSpeedOffset, sizeof(float));
+        std::memcpy(&g_EngineSync.dflt, e + kEngineDefaultSpeedOffset, sizeof(float));
+        std::memcpy(&g_EngineSync.reduce, e + kEngineReduceOffset, sizeof(float));
+        g_EngineSync.saved = true;
+        g_EngineSync.modified = false;
+    }
+    if (!g_EngineSync.saved) return;
+    const bool fuelOn = g_InfiniteFuel.enabled.load(std::memory_order_relaxed);
+    const bool speedOn = g_MoveSpeed.enabled.load(std::memory_order_relaxed);
+    if (!fuelOn && !speedOn) {
+        if (g_EngineSync.modified) {
+            std::memcpy(e + kEngineSpeedOffset, &g_EngineSync.speed, sizeof(float));
+            std::memcpy(e + kEngineDefaultSpeedOffset, &g_EngineSync.dflt, sizeof(float));
+            std::memcpy(e + kEngineReduceOffset, &g_EngineSync.reduce, sizeof(float));
+            g_EngineSync.modified = false;
+        }
+        return;
+    }
+    if (fuelOn) {
+        // Rate 0 stops consumption; IsNeedReduceFuel is game-managed and
+        // re-asserted every tick while enabled (no restore needed).
+        const float zero = 0.0f;
+        std::memcpy(e + kEngineReduceOffset, &zero, sizeof(float));
+        e[kEngineNeedReduceOffset] = 0;
+    } else {
+        std::memcpy(e + kEngineReduceOffset, &g_EngineSync.reduce, sizeof(float));
+    }
+    if (speedOn) {
+        const float mult = g_MoveSpeed.value.load(std::memory_order_relaxed);
+        const float sp = g_EngineSync.speed * mult;
+        const float df = g_EngineSync.dflt * mult;
+        std::memcpy(e + kEngineSpeedOffset, &sp, sizeof(float));
+        std::memcpy(e + kEngineDefaultSpeedOffset, &df, sizeof(float));
+    } else {
+        std::memcpy(e + kEngineSpeedOffset, &g_EngineSync.speed, sizeof(float));
+        std::memcpy(e + kEngineDefaultSpeedOffset, &g_EngineSync.dflt, sizeof(float));
+    }
+    g_EngineSync.modified = true;
+}
+
+// Getter belt for Move Speed: dump.cs:10442 TankEngine.get_Speed (gap 8 ->
+// hook). Gates through TankEngine._tank so only the player's tank speeds up;
+// the field sync above covers inlined readers.
+float HookEngineSpeed(void* instance, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MoveSpeedGet));
+    if (!original) return 0.0f;
+    float speed = original(instance, method);
+    if (g_MoveSpeed.enabled.load(std::memory_order_relaxed)) {
+        void* tank = nullptr;
+        std::memcpy(&tank, static_cast<unsigned char*>(instance) + kEngineTankOffset,
+                    sizeof(void*));
+        if (tank && CallIsPlayerTank(tank))
+            speed *= g_MoveSpeed.value.load(std::memory_order_relaxed);
+    }
+    return speed;
+}
+
 // Tank.<IsCheatAutoAimEnabled>k__BackingField (dump.cs:9691, instance offset
 // 0x212) - field offset, not an RVA. il2cpp may inline the tiny property
 // getter into the aiming code, which silently defeats a hook on the getter
@@ -344,6 +436,7 @@ int HookTankHP(void* instance, const void* method) {
     if (isPlayer) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
+        SyncEngineFields(instance);
     }
     if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
         return g_TankHP.value.load(std::memory_order_relaxed);
@@ -370,6 +463,7 @@ int HookTankMaxHP(void* instance, const void* method) {
     if (isPlayer) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
+        SyncEngineFields(instance);
     }
     if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
         return g_TankHP.value.load(std::memory_order_relaxed);
@@ -398,6 +492,7 @@ float HookTankDamage(void* instance, const void* method) {
         // inlined field readers observe the same absolute value (base x
         // slider) - never original() x slider, which would compound.
         SyncDamageField(instance);
+        SyncEngineFields(instance);
         if (g_DamageMult.enabled.load(std::memory_order_relaxed))
             return g_DamageSyncBase.load(std::memory_order_relaxed) *
                    g_DamageMult.value.load(std::memory_order_relaxed);
@@ -427,6 +522,7 @@ bool HookAutoAim(void* instance, const void* method) {
     if (isPlayer) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
+        SyncEngineFields(instance);
     }
     if (isPlayer && g_AutoAim.enabled.load(std::memory_order_relaxed))
         return true;
@@ -442,6 +538,7 @@ bool HookReadyShot(void* instance, const void* method) {
     if (isPlayer) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
+        SyncEngineFields(instance);
     }
     if (isPlayer && g_ReadyShot.enabled.load(std::memory_order_relaxed))
         return true;
@@ -512,6 +609,7 @@ float HookShotSpeed(void* instance, const void* method) {
     if (isPlayer) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
+        SyncEngineFields(instance);
     }
     if (isPlayer && g_ShotSpeed.enabled.load(std::memory_order_relaxed))
         return original(instance, method) * g_ShotSpeed.value.load(std::memory_order_relaxed);
@@ -598,6 +696,7 @@ int HookWalletCoinsGet(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_WalletCoinsHook));
     if (!original) return 0;
+    RunBattleActions(); // game thread in menus: drains unlock/cards queue
     if (instance && g_CoinsChange && !g_ApplyingCoins) {
         int target = g_QueuedCoins.exchange(-1, std::memory_order_acq_rel);
         if (target >= 0) {
@@ -662,6 +761,7 @@ bool HookIsPlayerTankProbe(void* instance, const void* method) {
     if (isPlayer) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
+        SyncEngineFields(instance);
     }
     RunBattleActions();
     return isPlayer;
@@ -788,6 +888,7 @@ void HookCheatOnGameState(void* instance, const void* method) {
         g_CheatOnState.original.load(std::memory_order_acquire));
     if (original) original(instance, method);
     if (instance) g_CheatProvider.store(instance, std::memory_order_release);
+    RunBattleActions(); // game thread on menu<->match transitions
 }
 
 void HookCheatCtor(void* instance, const void* method) {
@@ -853,20 +954,64 @@ bool WinLevelImpl() {
     return true;
 }
 
+// Collection actions run in menus (no match needed) through the captured
+// CheatProvider: dump.cs:120282 UnlockTanks, dump.cs:120300 GiveTankCards,
+// dump.cs:120303 GiveWeaponCards.
+std::atomic<int> g_UnlockPending{0};
+std::atomic<int> g_CardsPending{0};
+std::atomic<int> g_UnlockFired{0};
+std::atomic<int> g_CardsFired{0};
+
+bool UnlockTanksImpl() {
+    void* cp = g_CheatProvider.load(std::memory_order_acquire);
+    if (!cp) return false;
+    const uintptr_t fn = getAbsoluteAddress("libil2cpp.so", 0x53D1D48);
+    if (!IsExecutableTarget(fn, 16)) return false;
+    using Fn = void (*)(void*);
+    reinterpret_cast<Fn>(fn)(cp);
+    return true;
+}
+
+bool GiveCardsImpl() {
+    void* cp = g_CheatProvider.load(std::memory_order_acquire);
+    if (!cp) return false;
+    // Raise the cheat's card amount first (NumberRange max 10) via the
+    // backing fields: dump.cs:119612 <TankCards> 0x18,
+    // dump.cs:119616 <WeaponCards> 0x20.
+    const int amount = 10;
+    std::memcpy(static_cast<unsigned char*>(cp) + 0x18, &amount, sizeof(int));
+    std::memcpy(static_cast<unsigned char*>(cp) + 0x20, &amount, sizeof(int));
+    const uintptr_t tank = getAbsoluteAddress("libil2cpp.so", 0x53D2BE0);
+    const uintptr_t weapon = getAbsoluteAddress("libil2cpp.so", 0x53D2F98);
+    if (!IsExecutableTarget(tank, 16) || !IsExecutableTarget(weapon, 16)) return false;
+    using Fn = void (*)(void*);
+    reinterpret_cast<Fn>(tank)(cp);
+    reinterpret_cast<Fn>(weapon)(cp);
+    return true;
+}
+
 // GAME THREAD ONLY (drained from the TankHealth/Tank hooks). Re-checks the
 // license and a live match because a queued press can sit across a menu or
 // license change - losing the license must drop the pending cheat.
 void RunBattleActions() {
     const int kill = g_KillPending.exchange(0, std::memory_order_acq_rel);
     const int win = g_WinPending.exchange(0, std::memory_order_acq_rel);
-    if (!kill && !win) return;
-    if (!g_LicenseValid || !HasFreshHealthCapture()) return; // silently drop
-    if (kill) {
+    const int unlock = g_UnlockPending.exchange(0, std::memory_order_acq_rel);
+    const int cards = g_CardsPending.exchange(0, std::memory_order_acq_rel);
+    if (!kill && !win && !unlock && !cards) return;
+    if (!g_LicenseValid) return; // silently drop everything
+    // Battle actions need a live match; collection actions run in menus.
+    const bool live = HasFreshHealthCapture();
+    if (kill && live) {
         const int n = KillEnemiesImpl();
         g_KillDoneCount.store(n >= 0 ? n : -2, std::memory_order_release);
     }
-    if (win && WinLevelImpl())
+    if (win && live && WinLevelImpl())
         g_WinFired.store(1, std::memory_order_release);
+    if (unlock && UnlockTanksImpl())
+        g_UnlockFired.store(1, std::memory_order_release);
+    if (cards && GiveCardsImpl())
+        g_CardsFired.store(1, std::memory_order_release);
 }
 
 // Button handlers: queue only - game code runs on the game thread above.
@@ -908,6 +1053,10 @@ void FinalizeAvailability() {
     g_AutoAim.available = g_AutoAim.installed && g_PlayerTankProbe.installed;
     g_ReadyShot.available = g_ReadyShot.installed && g_PlayerTankProbe.installed;
     g_ShotSpeed.available = g_ShotSpeed.installed && g_PlayerTankProbe.installed;
+    // Mobility sync rides the player-gate hooks (field writes, no install);
+    // the getter belt is best-effort and not required for availability.
+    g_MoveSpeed.available = g_PlayerTankProbe.installed;
+    g_InfiniteFuel.available = g_PlayerTankProbe.installed;
 }
 
 // A full-width, touch-sized control. The native ImGui item owns interaction;
@@ -1093,6 +1242,13 @@ void DisableLicensedFeatures() {
     g_WinPending.store(0, std::memory_order_release);
     g_KillDoneCount.store(-1, std::memory_order_release);
     g_WinFired.store(0, std::memory_order_release);
+    // Mobility + collection queue: same contract as the battle queue.
+    g_MoveSpeed.enabled = false;
+    g_InfiniteFuel.enabled = false;
+    g_UnlockPending.store(0, std::memory_order_release);
+    g_CardsPending.store(0, std::memory_order_release);
+    g_UnlockFired.store(0, std::memory_order_release);
+    g_CardsFired.store(0, std::memory_order_release);
     // Restore every patch (Free Chest group + No Ads group).
     struct PatchState { bool* on; MemoryPatch* patch; };
     PatchState patches[] = {{&isFreeChest, &hexPatches.TimerChestAvailable},
@@ -1304,6 +1460,10 @@ void RenderUI() {
         BoolHookControl("No Wind", g_NoWind);
         FloatHookControl("Bot Accuracy", "##botaccuracy", g_BotAccuracySvc, 0.0f, 1.0f);
         ImGui::Spacing();
+        ImGui::TextDisabled("Movement");
+        BoolHookControl("Infinite Fuel", g_InfiniteFuel);
+        FloatHookControl("Move Speed", "##movespeed", g_MoveSpeed, 1.0f, 3.0f);
+        ImGui::Spacing();
         ImGui::TextDisabled("Battle");
         const bool liveMatch = HasFreshHealthCapture();
         ImGui::BeginDisabled(!liveMatch);
@@ -1364,6 +1524,33 @@ void RenderUI() {
                                         &hexPatches.TimerChestTimeNeed};
         PatchGroupCheckbox("Free Chest", &isFreeChest, chestPatches, 2);
         IntHookControl("XP Boost", "##xpboost", g_XpBoost);
+        ImGui::Spacing();
+        ImGui::TextDisabled("Collection");
+        ImGui::BeginDisabled(g_CheatProvider.load(std::memory_order_acquire) == nullptr);
+        if (ImGui::Button("Unlock Tanks"))
+            g_UnlockPending.store(1, std::memory_order_release);
+        ImGui::SameLine();
+        if (ImGui::Button("Give Cards"))
+            g_CardsPending.store(1, std::memory_order_release);
+        ImGui::EndDisabled();
+        // Live status: presses queue, wallet/state hooks drain on the game
+        // thread (see RunBattleActions).
+        std::string collStatus;
+        if (g_UnlockPending.load(std::memory_order_relaxed))
+            collStatus = "Unlock Tanks queued...";
+        else if (g_UnlockFired.load(std::memory_order_relaxed) == 1)
+            collStatus = "All tanks unlocked";
+        if (g_CardsPending.load(std::memory_order_relaxed))
+            collStatus = collStatus.empty() ? "Give Cards queued..."
+                                           : collStatus + ", cards queued...";
+        else if (g_CardsFired.load(std::memory_order_relaxed) == 1)
+            collStatus = collStatus.empty() ? "Cards granted: 10 + 10"
+                                           : collStatus + ", cards granted";
+        if (collStatus.empty() &&
+            g_CheatProvider.load(std::memory_order_acquire) == nullptr)
+            collStatus = "Game hook not ready - switch screens once";
+        if (!collStatus.empty())
+            ImGui::TextDisabled("%s", collStatus.c_str());
     }
     // Misc page: ads (policy + manager + SDK gates, client-only).
     if (g_SelectedPage == 4) {
@@ -1806,6 +1993,8 @@ void* hack_thread(void*) {
         InstallValueHook(g_CheatCtor, 0x53C9E70, reinterpret_cast<void*>(HookCheatCtor));
         // dump.cs:1109869 DebugTool.OnButtonClicked (gap 156 -> capture)
         InstallValueHook(g_DebugToolCorner, 0x2B2B06C, reinterpret_cast<void*>(HookDebugToolCorner));
+        // dump.cs:10442 TankEngine.get_Speed (gap 8 -> Move Speed getter belt)
+        InstallValueHook(g_MoveSpeedGet, 0x52B35A8, reinterpret_cast<void*>(HookEngineSpeed));
         // dump.cs:9801 Tank.get_DamageMultiplier (gap 8 -> hook)
         InstallValueHook(g_DamageMult, 0x52AD6B4, reinterpret_cast<void*>(HookTankDamage));
         // dump.cs:5975 LevelManager.get_EnemyDamageMultiplier (gap 24 -> hook)
