@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -49,19 +48,7 @@ bool g_TransparentSurface = false;
 bool g_ClampWindowNextFrame = false;
 int g_Width = 0;
 int g_Height = 0;
-float g_Scale = 2.0f;         // device density, from nativeInit
-float g_MenuScale = 1.0f;     // user UI scale (Settings), 0.70..1.50
-float g_BubbleScale = 1.0f;   // user bubble scale (Settings), 0.50..2.00
-float g_AppliedUiScale = -1.0f; // internal: last applied density x menu scale
-ImVec4 g_AccentColor(0.36f, 0.69f, 0.57f, 1.0f); // theme accent (Settings)
-// Settings > Config: clipboard export/import handshake with Java.
-int g_ConfigAction = 0; // 1 = export ready, 2 = import requested
-std::string g_ConfigExportText;
-std::string g_ConfigStatus; // Indonesian status line under the config buttons
-bool g_ConfigDirty = false; // settings changed, persist soon
-double g_ConfigSaveAt = 0.0;
-bool g_ConfigLoaded = false; // settings loaded from disk once
-std::string g_ConfigPath;    // sibling of imgui.ini: voidmod.cfg
+float g_Scale = 2.0f;
 double g_Time = 0.0;
 char g_IniPath[512] = {0};
 
@@ -703,167 +690,32 @@ void FinalizeAvailability() {
     g_ShotSpeed.available = g_ShotSpeed.installed && g_PlayerTankProbe.installed;
 }
 
-// ---------------------------------------------------------------------------
-// Design system (full visual rebuild, not a recolor of stock widgets):
-// dark layered surfaces, accent-driven state, rounded cards. Every
-// dimension flows through U() = density x menu scale, so Settings scales
-// the whole UI; fonts follow via style.FontScaleMain/Dpi.
-float U(float x) { return x * g_Scale * g_MenuScale; }
-
-struct Theme {
-    ImVec4 accent, accentHover, accentPressed, accentSoft, onAccent;
-    ImVec4 window, card, row, rowHover, border;
-    ImVec4 text, textDim, textFaint;
-    ImVec4 ok, danger;
-};
-Theme g_Theme;
-
-ImVec4 MixColor(const ImVec4& a, const ImVec4& b, float t) {
-    return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
-                  a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t);
-}
-ImVec4 WithAlpha(const ImVec4& c, float a) { return ImVec4(c.x, c.y, c.z, a); }
-
-double GetMonotonicTimeSeconds(); // defined below the UI block
-
-// Rebuilds the derived palette from the user accent (Settings > Tema).
-void ApplyAccent(const ImVec4& accent) {
-    g_AccentColor = ImVec4(accent.x, accent.y, accent.z, 1.0f);
-    Theme& t = g_Theme;
-    t.accent = g_AccentColor;
-    t.accentHover = MixColor(g_AccentColor, ImVec4(1, 1, 1, 1), 0.14f);
-    t.accentPressed = MixColor(g_AccentColor, ImVec4(0, 0, 0, 1), 0.20f);
-    t.accentSoft = WithAlpha(g_AccentColor, 0.16f);
-    t.onAccent = ImVec4(0.06f, 0.08f, 0.08f, 1.0f);
-    t.window = ImVec4(0.070f, 0.080f, 0.085f, 1.0f);
-    t.card = ImVec4(0.100f, 0.115f, 0.122f, 1.0f);
-    t.row = ImVec4(0.130f, 0.147f, 0.155f, 1.0f);
-    t.rowHover = MixColor(t.row, ImVec4(1, 1, 1, 1), 0.07f);
-    t.border = ImVec4(1, 1, 1, 0.08f);
-    t.text = ImVec4(0.93f, 0.95f, 0.95f, 1.0f);
-    t.textDim = ImVec4(0.62f, 0.67f, 0.68f, 1.0f);
-    t.textFaint = ImVec4(0.45f, 0.50f, 0.51f, 1.0f);
-    t.ok = ImVec4(0.44f, 0.85f, 0.62f, 1.0f);
-    t.danger = ImVec4(0.96f, 0.46f, 0.48f, 1.0f);
-    g_ClearColor = ImVec4(t.window.x, t.window.y, t.window.z, 1.0f);
-}
-
-// Rebuilds the ImGui style when density x menu scale changes; theme colors
-// are reapplied every call (cheap) so accent edits show immediately.
-void ApplyUiStyle() {
-    ImGuiStyle& style = ImGui::GetStyle();
-    const float want = g_Scale * g_MenuScale;
-    if (want != g_AppliedUiScale) {
-        ImGuiStyle base;
-        base.WindowPadding = ImVec2(0, 0); // chrome positions content itself
-        base.ItemSpacing = ImVec2(8, 8);
-        base.ItemInnerSpacing = ImVec2(6, 6);
-        base.FramePadding = ImVec2(10, 7);
-        base.ScrollbarSize = 7.0f;
-        base.TouchExtraPadding = ImVec2(5, 5);
-        base.WindowRounding = 14.0f;
-        base.ChildRounding = 12.0f;
-        base.FrameRounding = 10.0f;
-        base.GrabRounding = 10.0f;
-        base.PopupRounding = 12.0f;
-        base.ScrollbarRounding = 7.0f;
-        base.WindowBorderSize = 0.0f;
-        base.ChildBorderSize = 1.0f;
-        base.PopupBorderSize = 1.0f;
-        base.DisabledAlpha = 0.45f;
-        base.ScaleAllSizes(want);
-        base.FontScaleDpi = g_Scale;
-        base.FontScaleMain = g_MenuScale;
-        style = base;
-        g_AppliedUiScale = want;
-    }
-    const Theme& t = g_Theme;
-    style.Colors[ImGuiCol_Text] = t.text;
-    style.Colors[ImGuiCol_TextDisabled] = t.textDim;
-    style.Colors[ImGuiCol_WindowBg] = t.window;
-    style.Colors[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    style.Colors[ImGuiCol_PopupBg] = t.card;
-    style.Colors[ImGuiCol_Border] = t.border;
-    style.Colors[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
-    style.Colors[ImGuiCol_TitleBg] = t.window;
-    style.Colors[ImGuiCol_TitleBgActive] = t.card;
-    style.Colors[ImGuiCol_FrameBg] = t.row;
-    style.Colors[ImGuiCol_FrameBgHovered] = t.rowHover;
-    style.Colors[ImGuiCol_FrameBgActive] = MixColor(t.row, t.accent, 0.30f);
-    style.Colors[ImGuiCol_Button] = t.row;
-    style.Colors[ImGuiCol_ButtonHovered] = t.rowHover;
-    style.Colors[ImGuiCol_ButtonActive] = MixColor(t.row, t.accent, 0.35f);
-    style.Colors[ImGuiCol_Header] = t.accentSoft;
-    style.Colors[ImGuiCol_HeaderHovered] = WithAlpha(t.accent, 0.30f);
-    style.Colors[ImGuiCol_HeaderActive] = WithAlpha(t.accent, 0.45f);
-    style.Colors[ImGuiCol_CheckMark] = t.accent;
-    style.Colors[ImGuiCol_SliderGrab] = t.accent;
-    style.Colors[ImGuiCol_SliderGrabActive] = t.accentHover;
-    style.Colors[ImGuiCol_Separator] = WithAlpha(ImVec4(1, 1, 1, 1), 0.08f);
-    style.Colors[ImGuiCol_SeparatorHovered] = WithAlpha(t.accent, 0.50f);
-    style.Colors[ImGuiCol_SeparatorActive] = t.accent;
-    style.Colors[ImGuiCol_ResizeGrip] = t.accentSoft;
-    style.Colors[ImGuiCol_ResizeGripHovered] = WithAlpha(t.accent, 0.40f);
-    style.Colors[ImGuiCol_ResizeGripActive] = t.accent;
-    style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    style.Colors[ImGuiCol_ScrollbarGrab] = WithAlpha(ImVec4(1, 1, 1, 1), 0.16f);
-    style.Colors[ImGuiCol_ScrollbarGrabHovered] = WithAlpha(ImVec4(1, 1, 1, 1), 0.28f);
-    style.Colors[ImGuiCol_ScrollbarGrabActive] = WithAlpha(t.accent, 0.75f);
-    style.Colors[ImGuiCol_TextSelectedBg] = t.accentSoft;
-    style.Colors[ImGuiCol_NavHighlight] = t.accent;
-    style.Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.55f);
-}
-
-// Primary call-to-action button (accent fill, dark label).
-bool AccentButton(const char* label, const ImVec2& size) {
-    ImGui::PushStyleColor(ImGuiCol_Button, g_Theme.accent);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g_Theme.accentHover);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, g_Theme.accentPressed);
-    ImGui::PushStyleColor(ImGuiCol_Text, g_Theme.onAccent);
-    const bool clicked = ImGui::Button(label, size);
-    ImGui::PopStyleColor(4);
-    return clicked;
-}
-
-// Pill switch row: label left, track right. Hover adds a faint surface;
-// disabled state dims everything through style.DisabledAlpha.
+// A full-width, touch-sized control. The native ImGui item owns interaction;
+// the switch and row are drawn separately so state and disabled alpha remain clear.
 bool ToggleRow(const char* label, bool* value) {
     ImGui::PushID(label);
     const float width = ImMax(1.0f, ImGui::GetContentRegionAvail().x);
-    const float trackW = U(44.0f), trackH = U(24.0f);
-    const float labelWidth = ImMax(1.0f, width - trackW - U(26.0f));
+    const float labelWidth = ImMax(1.0f, width - 54.0f * g_Scale);
     const ImVec2 labelSize = ImGui::CalcTextSize(label, nullptr, false, labelWidth);
-    const float h = ImMax(U(34.0f), labelSize.y + U(16.0f));
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(width, h),
-                                                ImGuiButtonFlags_EnableNav);
+    const float h = ImMax(34.0f * g_Scale, labelSize.y + 14.0f * g_Scale);
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(width, h), ImGuiButtonFlags_EnableNav);
     if (clicked) *value = !*value;
-    const bool disabled = ImGui::IsItemDisabled();
-    const bool hovered = ImGui::IsItemHovered();
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const Theme& t = g_Theme;
-    const float dim = disabled ? ImGui::GetStyle().DisabledAlpha : 1.0f;
-    if (hovered && !disabled)
-        draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h),
-                            ImGui::GetColorU32(WithAlpha(ImVec4(1, 1, 1, 1), 0.045f)),
-                            U(10.0f));
-    const ImVec2 trackMax(pos.x + width - U(10.0f), pos.y + h * 0.5f);
-    const ImVec2 trackMin(trackMax.x - trackW, trackMax.y - trackH * 0.5f);
-    const ImVec4 trackCol = *value ? WithAlpha(t.accent, dim) : WithAlpha(t.row, dim);
-    draw->AddRectFilled(trackMin, trackMax, ImGui::GetColorU32(trackCol), trackH * 0.5f);
-    if (*value)
-        draw->AddRect(trackMin, trackMax,
-                      ImGui::GetColorU32(WithAlpha(t.accent, 0.35f * dim)),
-                      trackH * 0.5f, 0, U(1.5f));
-    const float knobR = trackH * 0.36f;
-    const float knobX = *value ? trackMax.x - trackH * 0.5f : trackMin.x + trackH * 0.5f;
-    draw->AddCircleFilled(ImVec2(knobX, trackMin.y + trackH * 0.5f), knobR,
-                          ImGui::GetColorU32(WithAlpha(ImVec4(1, 1, 1, 1), dim)), 24);
-    const ImVec4 clip(pos.x + U(10.0f), pos.y, trackMin.x - U(8.0f), pos.y + h);
+    const ImU32 row = ImGui::GetColorU32(ImGui::IsItemHovered() ? ImVec4(0.31f, 0.34f, 0.35f, 1) : ImVec4(0.25f, 0.28f, 0.29f, 1));
+    draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), row, 6.0f * g_Scale);
+    const float trackW = 30.0f * g_Scale, trackH = 17.0f * g_Scale;
+    const float right = pos.x + width - 9.0f * g_Scale;
+    const float top = pos.y + (h - trackH) * 0.5f;
+    draw->AddRectFilled(ImVec2(right - trackW, top), ImVec2(right, top + trackH),
+                        ImGui::GetColorU32(*value ? ImVec4(0.36f, 0.69f, 0.57f, 1) : ImVec4(0.42f, 0.46f, 0.46f, 1)), trackH * 0.5f);
+    const float knob = trackH * 0.35f;
+    draw->AddCircleFilled(ImVec2(*value ? right - trackH * 0.5f : right - trackW + trackH * 0.5f,
+                                  top + trackH * 0.5f), knob, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+    const ImVec4 clip(pos.x + 9.0f * g_Scale, pos.y, right - trackW - 6.0f * g_Scale, pos.y + h);
     draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                  ImVec2(pos.x + U(10.0f), pos.y + (h - labelSize.y) * 0.5f),
-                  ImGui::GetColorU32(WithAlpha(t.text, dim)), label, nullptr,
-                  labelWidth, &clip);
+                  ImVec2(pos.x + 9.0f * g_Scale, pos.y + (h - labelSize.y) * 0.5f),
+                  ImGui::GetColorU32(ImGuiCol_Text), label, nullptr, labelWidth, &clip);
     ImGui::PopID();
     return clicked;
 }
@@ -914,33 +766,6 @@ void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
     ImGui::EndDisabled();
 }
 
-// Core flip for a patch group: always performs the transition, rolls the
-// whole group back to "off" on any failure (shared by UI and config import).
-bool ApplyPatchGroupValue(bool want, bool* enabled, MemoryPatch** patches, int count) {
-    bool ready = g_PatchesReady;
-    for (int i = 0; i < count; ++i)
-        if (!patches[i] || !patches[i]->isValid()) ready = false;
-    if (!ready) return false;
-    bool ok = true;
-    for (int i = 0; i < count; ++i)
-        ok = (want ? patches[i]->Modify() : patches[i]->Restore()) && ok;
-    if (!ok) {
-        for (int i = 0; i < count; ++i)
-            if (patches[i]->isValid()) patches[i]->Restore();
-        *enabled = false;
-        LOGE("Failed to toggle patch group");
-        return false;
-    }
-    *enabled = want;
-    for (int i = 0; i < count; ++i) {
-        if (patches[i] && patches[i]->isValid()) {
-            char* begin = reinterpret_cast<char*>(patches[i]->get_TargetAddress());
-            __builtin___clear_cache(begin, begin + patches[i]->get_PatchSize());
-        }
-    }
-    return true;
-}
-
 // One toggle flips a group of related patches together (Free Chest applies or
 // restores both single-instruction patches as a unit and rolls back on error).
 void PatchGroupCheckbox(const char* label, bool* enabled, MemoryPatch** patches, int count) {
@@ -950,11 +775,9 @@ void PatchGroupCheckbox(const char* label, bool* enabled, MemoryPatch** patches,
     }
     ImGui::BeginDisabled(!ready);
     if (ToggleRow(label, enabled)) {
-        // ToggleRow already flipped *enabled; force the real transition.
-        const bool want = *enabled;
         bool ok = true;
         for (int i = 0; i < count; ++i)
-            ok = (want ? patches[i]->Modify() : patches[i]->Restore()) && ok;
+            ok = (*enabled ? patches[i]->Modify() : patches[i]->Restore()) && ok;
         if (!ok) {
             for (int i = 0; i < count; ++i)
                 if (patches[i]->isValid()) patches[i]->Restore();
@@ -971,263 +794,22 @@ void PatchGroupCheckbox(const char* label, bool* enabled, MemoryPatch** patches,
     ImGui::EndDisabled();
 }
 
-// Sidebar/rail navigation item: pill background, accent indicator bar.
+// Navigation is deliberately drawn as a compact rail rather than a stack of
+// open headers. Standard buttons preserve keyboard/controller navigation.
 bool NavigationItem(const char* label, bool selected, float width) {
-    const float h = U(36.0f);
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::InvisibleButton(label, ImVec2(width, h),
-                                                ImGuiButtonFlags_EnableNav);
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const Theme& t = g_Theme;
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? ImVec4(0.26f, 0.38f, 0.35f, 1) : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, selected ? ImVec4(0.91f, 0.96f, 0.93f, 1) : ImVec4(0.73f, 0.78f, 0.77f, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.10f, 0.5f));
+    bool clicked = ImGui::Button(label, ImVec2(width, 30.0f * g_Scale));
     if (selected) {
-        dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h),
-                          ImGui::GetColorU32(t.accentSoft), U(10.0f));
-        dl->AddRectFilled(ImVec2(pos.x + U(3.0f), pos.y + h * 0.24f),
-                          ImVec2(pos.x + U(6.0f), pos.y + h * 0.76f),
-                          ImGui::GetColorU32(t.accent), U(2.0f));
-    } else if (hovered) {
-        dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h),
-                          ImGui::GetColorU32(WithAlpha(ImVec4(1, 1, 1, 1), 0.05f)),
-                          U(10.0f));
+        ImVec2 p = ImGui::GetItemRectMin(), q = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 6.0f * g_Scale),
+            ImVec2(p.x + 3.0f * g_Scale, q.y - 6.0f * g_Scale),
+            ImGui::GetColorU32(ImVec4(0.54f, 0.78f, 0.66f, 1)), 2.0f * g_Scale);
     }
-    const ImVec2 ts = ImGui::CalcTextSize(label);
-    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(pos.x + U(14.0f), pos.y + (h - ts.y) * 0.5f),
-                ImGui::GetColorU32(selected ? t.accent : t.textDim), label);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
     return clicked;
-}
-
-// Rounded card around a control group. Content renders into draw channel 1;
-// the background is painted into channel 0 at CardEnd when the height is
-// known, so the surface always sits behind the controls.
-static ImDrawListSplitter g_CardSplitter;
-static ImVec2 g_CardStart;
-static float g_CardWidth = 0.0f;
-
-void CardBegin(const char* id, const char* title) {
-    ImGui::PushID(id);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->ChannelsSplit(2);
-    dl->ChannelsSetCurrent(1);
-    g_CardStart = ImGui::GetCursorScreenPos();
-    g_CardWidth = ImGui::GetContentRegionAvail().x;
-    if (title && title[0]) {
-        ImGui::TextColored(g_Theme.textDim, "%s", title);
-        ImGui::Dummy(ImVec2(0.0f, U(6.0f)));
-    }
-}
-
-void CardEnd() {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 cursor = ImGui::GetCursorScreenPos();
-    const ImVec2 end(g_CardStart.x + g_CardWidth, cursor.y + U(8.0f));
-    dl->ChannelsSetCurrent(0);
-    dl->AddRectFilled(g_CardStart, end, ImGui::GetColorU32(g_Theme.card), U(14.0f));
-    dl->AddRect(g_CardStart, end, ImGui::GetColorU32(g_Theme.border), U(14.0f),
-                0, U(1.0f));
-    dl->ChannelsMerge();
-    ImGui::PopID();
-    ImGui::Dummy(ImVec2(0.0f, U(12.0f)));
-}
-
-// ---------------------------------------------------------------------------
-// Config: clipboard export/import (features + settings) and local settings
-// persistence. The on-disk file keeps ONLY scale/theme - feature states
-// travel through the clipboard so no cheat state is ever written to disk.
-
-void MarkConfigDirty() {
-    g_ConfigDirty = true;
-    g_ConfigSaveAt = GetMonotonicTimeSeconds() + 1.0;
-}
-
-void EnsureConfigPath() {
-    if (!g_ConfigPath.empty()) return;
-    if (g_IniPath[0] == '\0') return;
-    std::string p(g_IniPath);
-    const size_t slash = p.find_last_of('/');
-    g_ConfigPath = (slash == std::string::npos ? std::string(".") : p.substr(0, slash))
-                   + "/voidmod.cfg";
-}
-
-std::string SerializeSettings() {
-    char buf[192];
-    std::string s = "voidmod=1\n";
-    snprintf(buf, sizeof(buf), "menuScale=%.2f\nbubbleScale=%.2f\naccent=%.3f,%.3f,%.3f\n",
-             g_MenuScale, g_BubbleScale, g_AccentColor.x, g_AccentColor.y,
-             g_AccentColor.z);
-    return s + buf;
-}
-
-// Full clipboard payload: settings plus every user-facing feature state.
-std::string SerializeConfig() {
-    char buf[192];
-    std::string s = SerializeSettings();
-    auto addB = [&](const char* n, bool on) {
-        snprintf(buf, sizeof(buf), "%s=%d\n", n, on ? 1 : 0);
-        s += buf;
-    };
-    auto addI = [&](const char* n, int v) {
-        snprintf(buf, sizeof(buf), "%s=%d\n", n, v);
-        s += buf;
-    };
-    auto addF = [&](const char* n, float v) {
-        snprintf(buf, sizeof(buf), "%s=%.4f\n", n, v);
-        s += buf;
-    };
-    using std::memory_order_relaxed;
-    addB("tankhp.on", g_TankHP.enabled.load(memory_order_relaxed));
-    addI("tankhp.val", g_TankHP.value.load(memory_order_relaxed));
-    addB("nodamage.on", g_ApplyHit.enabled.load(memory_order_relaxed));
-    addB("damage.on", g_DamageMult.enabled.load(memory_order_relaxed));
-    addF("damage.val", g_DamageMult.value.load(memory_order_relaxed));
-    addB("enemydamage.on", g_EnemyDamage.enabled.load(memory_order_relaxed));
-    addF("enemydamage.val", g_EnemyDamage.value.load(memory_order_relaxed));
-    addB("autoaim.on", g_AutoAim.enabled.load(memory_order_relaxed));
-    addB("readyshot.on", g_ReadyShot.enabled.load(memory_order_relaxed));
-    addB("nocooldown.on", g_CooldownTurns.enabled.load(memory_order_relaxed));
-    addB("shots.on", g_Shots.enabled.load(memory_order_relaxed));
-    addI("shots.val", g_Shots.value.load(memory_order_relaxed));
-    addB("shotspeed.on", g_ShotSpeed.enabled.load(memory_order_relaxed));
-    addF("shotspeed.val", g_ShotSpeed.value.load(memory_order_relaxed));
-    addB("turntime.on", g_TurnRemaining.enabled.load(memory_order_relaxed));
-    addF("turntime.val", g_TurnRemaining.value.load(memory_order_relaxed));
-    addB("nowind.on", g_NoWind.enabled.load(memory_order_relaxed));
-    addB("botaccuracy.on", g_BotAccuracySvc.enabled.load(memory_order_relaxed));
-    addF("botaccuracy.val", g_BotAccuracySvc.value.load(memory_order_relaxed));
-    addB("xpboost.on", g_XpBoost.enabled.load(memory_order_relaxed));
-    addI("xpboost.val", g_XpBoost.value.load(memory_order_relaxed));
-    addB("freechest", isFreeChest);
-    addB("noads", isNoAds);
-    addI("coins.set", g_NewCoins);
-    addI("gems.set", g_NewGems);
-    return s;
-}
-
-bool ConfigBool(const std::string& v) { return v == "1" || v == "true"; }
-
-// Applies one key=value line. Returns false for unknown keys.
-bool ApplyConfigEntry(const std::string& k, const std::string& v) {
-    using std::memory_order_relaxed;
-    if (k == "voidmod") return true;
-    if (k == "menuScale") {
-        g_MenuScale = ImClamp(strtof(v.c_str(), nullptr), 0.70f, 1.50f);
-        return true;
-    }
-    if (k == "bubbleScale") {
-        g_BubbleScale = ImClamp(strtof(v.c_str(), nullptr), 0.50f, 2.00f);
-        return true;
-    }
-    if (k == "accent") {
-        float r = 0, g = 0, b = 0;
-        if (sscanf(v.c_str(), "%f,%f,%f", &r, &g, &b) == 3 &&
-            std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
-            ApplyAccent(ImVec4(ImClamp(r, 0.0f, 1.0f), ImClamp(g, 0.0f, 1.0f),
-                               ImClamp(b, 0.0f, 1.0f), 1.0f));
-            return true;
-        }
-        return false;
-    }
-    // Feature toggles and values (Settings sits behind the license gate,
-    // and nativeConfigImport re-checks it before calling us).
-    if (k == "tankhp.on") { g_TankHP.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "tankhp.val") { int n = atoi(v.c_str()); if (n < 0) return false; g_TankHP.value.store(n, memory_order_relaxed); return true; }
-    if (k == "nodamage.on") { g_ApplyHit.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "damage.on") { g_DamageMult.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "damage.val") { float f = strtof(v.c_str(), nullptr); if (!std::isfinite(f)) return false; g_DamageMult.value.store(f, memory_order_relaxed); return true; }
-    if (k == "enemydamage.on") { g_EnemyDamage.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "enemydamage.val") { float f = strtof(v.c_str(), nullptr); if (!std::isfinite(f)) return false; g_EnemyDamage.value.store(f, memory_order_relaxed); return true; }
-    if (k == "autoaim.on") { g_AutoAim.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "readyshot.on") { g_ReadyShot.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "nocooldown.on") { g_CooldownTurns.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "shots.on") { g_Shots.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "shots.val") { int n = atoi(v.c_str()); if (n < 0) return false; g_Shots.value.store(n, memory_order_relaxed); return true; }
-    if (k == "shotspeed.on") { g_ShotSpeed.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "shotspeed.val") { float f = strtof(v.c_str(), nullptr); if (!std::isfinite(f)) return false; g_ShotSpeed.value.store(f, memory_order_relaxed); return true; }
-    if (k == "turntime.on") { g_TurnRemaining.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "turntime.val") { float f = strtof(v.c_str(), nullptr); if (!std::isfinite(f)) return false; g_TurnRemaining.value.store(f, memory_order_relaxed); return true; }
-    if (k == "nowind.on") { g_NoWind.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "botaccuracy.on") { g_BotAccuracySvc.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "botaccuracy.val") { float f = strtof(v.c_str(), nullptr); if (!std::isfinite(f)) return false; g_BotAccuracySvc.value.store(f, memory_order_relaxed); return true; }
-    if (k == "xpboost.on") { g_XpBoost.enabled.store(ConfigBool(v), memory_order_relaxed); return true; }
-    if (k == "xpboost.val") { int n = atoi(v.c_str()); if (n < 0) return false; g_XpBoost.value.store(n, memory_order_relaxed); return true; }
-    if (k == "freechest") {
-        MemoryPatch* group[2] = {&hexPatches.TimerChestAvailable, &hexPatches.TimerChestTimeNeed};
-        if (ConfigBool(v) != isFreeChest) return ApplyPatchGroupValue(ConfigBool(v), &isFreeChest, group, 2);
-        return true;
-    }
-    if (k == "noads") {
-        MemoryPatch* group[] = {
-            &hexPatches.NoInterstitial, &hexPatches.AdsDisabledFlag,
-            &hexPatches.NoAdsActiveFlag, &hexPatches.NoRewarded,
-            &hexPatches.CanShowAdOff, &hexPatches.VideoUnavailable,
-            &hexPatches.NoAdsNecessary, &hexPatches.MaxInterNotReady,
-            &hexPatches.MaxShowInterRet, &hexPatches.MaxRewardedNotReady,
-            &hexPatches.MaxShowRewardedRet, &hexPatches.BannerShowRet,
-            &hexPatches.BannerLoadRet, &hexPatches.AdManagerBannerLoadRet};
-        if (ConfigBool(v) != isNoAds)
-            return ApplyPatchGroupValue(ConfigBool(v), &isNoAds, group,
-                                        (int)(sizeof(group) / sizeof(group[0])));
-        return true;
-    }
-    if (k == "coins.set") { int n = atoi(v.c_str()); if (n < 0) return false; g_NewCoins = n; return true; }
-    if (k == "gems.set") { int n = atoi(v.c_str()); if (n < 0) return false; g_NewGems = n; return true; }
-    return false;
-}
-
-// Parses a clipboard payload. Returns applied line count, or -1 when the
-// header is missing (not a Void Mod config).
-int ApplyConfig(const std::string& text) {
-    if (text.find("voidmod=1") == std::string::npos) return -1;
-    int applied = 0, unknown = 0;
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t nl = text.find('\n', pos);
-        if (nl == std::string::npos) nl = text.size();
-        const std::string line = text.substr(pos, nl - pos);
-        pos = nl + 1;
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos || eq == 0) continue;
-        if (ApplyConfigEntry(line.substr(0, eq), line.substr(eq + 1))) applied++;
-        else unknown++;
-    }
-    if (unknown > 0)
-        LOGE("Config: %d unknown line(s) skipped", unknown);
-    MarkConfigDirty();
-    return applied;
-}
-
-// Disk persistence: settings only (scale + accent), never feature states.
-void LoadConfigFile() {
-    EnsureConfigPath();
-    if (g_ConfigPath.empty()) return;
-    FILE* f = fopen(g_ConfigPath.c_str(), "rb");
-    if (!f) return;
-    char line[160];
-    while (fgets(line, sizeof(line), f)) {
-        std::string s(line);
-        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
-        const size_t eq = s.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string k = s.substr(0, eq);
-        if (k == "menuScale" || k == "bubbleScale" || k == "accent")
-            ApplyConfigEntry(k, s.substr(eq + 1));
-    }
-    fclose(f);
-    LOGI("Config loaded: menuScale=%.2f bubbleScale=%.2f", g_MenuScale, g_BubbleScale);
-}
-
-void SaveConfigFile() {
-    EnsureConfigPath();
-    if (g_ConfigPath.empty()) return;
-    FILE* f = fopen(g_ConfigPath.c_str(), "wb");
-    if (!f) {
-        LOGE("Config save failed: %s", g_ConfigPath.c_str());
-        return;
-    }
-    const std::string data = SerializeSettings();
-    fwrite(data.data(), 1, data.size(), f);
-    fclose(f);
 }
 
 void DestroyImGuiLocked() {
@@ -1314,15 +896,14 @@ void DisableLicensedFeatures() {
     isNoAds = false;
 }
 
-// Compact, draggable launcher: squircle with an accent gradient, breathing
-// ring, and the split-V emblem - fully vector, scale from Settings.
+// Compact, draggable launcher. The split-V emblem is drawn as vectors so it
+// remains crisp at every density without loading an external image asset.
 void RenderMenuBubble() {
     const float screenW = ImMax(1.0f, static_cast<float>(g_Width));
     const float screenH = ImMax(1.0f, static_cast<float>(g_Height));
-    const float unit = g_Scale * g_BubbleScale;
-    const float size = ImClamp(54.0f * unit, 26.0f, ImMin(screenW, screenH) * 0.5f);
+    const float size = ImMax(1.0f, ImMin(52.0f * g_Scale, ImMin(screenW, screenH)));
     if (g_BubblePos.x < 0.0f || g_BubblePos.y < 0.0f)
-        g_BubblePos = ImVec2(screenW - size - 12.0f * unit, screenH * 0.4f);
+        g_BubblePos = ImVec2(screenW - size - 12.0f * g_Scale, screenH * 0.4f);
     g_BubblePos.x = ImClamp(g_BubblePos.x, 0.0f, ImMax(0.0f, screenW - size));
     g_BubblePos.y = ImClamp(g_BubblePos.y, 0.0f, ImMax(0.0f, screenH - size));
 
@@ -1337,7 +918,7 @@ void RenderMenuBubble() {
     ImVec2 p = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton("##open-menu", ImVec2(size, size), ImGuiButtonFlags_EnableNav);
     if (ImGui::IsItemActivated()) g_BubbleDragging = false;
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * unit)) {
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * g_Scale)) {
         g_BubbleDragging = true;
         const ImVec2 delta = ImGui::GetIO().MouseDelta;
         g_BubblePos.x = ImClamp(g_BubblePos.x + delta.x, 0.0f, ImMax(0.0f, screenW - size));
@@ -1347,245 +928,188 @@ void RenderMenuBubble() {
     if (ImGui::IsItemDeactivated()) g_BubbleDragging = false;
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const Theme& t = g_Theme;
     const ImVec2 c(p.x + size * 0.5f, p.y + size * 0.5f);
-    const float r = size * 0.44f;
-    const ImVec4 dark = MixColor(t.accent, ImVec4(0, 0, 0, 1), 0.42f);
-    // Drop shadow, then the gradient squircle.
-    draw->AddCircleFilled(ImVec2(c.x, c.y + size * 0.05f), r, IM_COL32(0, 0, 0, 70), 40);
-    const ImVec2 boxMin(c.x - r, c.y - r), boxMax(c.x + r, c.y + r);
-    draw->AddRectFilledMultiColor(boxMin, boxMax,
-                                  ImGui::GetColorU32(t.accent), ImGui::GetColorU32(t.accent),
-                                  ImGui::GetColorU32(dark), ImGui::GetColorU32(dark));
-    draw->AddRect(boxMin, boxMax, ImGui::GetColorU32(WithAlpha(ImVec4(1, 1, 1, 1), 0.22f)),
-                  size * 0.30f, 0, ImMax(1.0f, size * 0.022f));
-    // Breathing ring: gentle pulse while the menu is closed.
-    const float pulse = 0.5f + 0.5f * (float)std::sin(ImGui::GetTime() * 2.2);
-    draw->AddRect(ImVec2(boxMin.x - size * 0.06f, boxMin.y - size * 0.06f),
-                  ImVec2(boxMax.x + size * 0.06f, boxMax.y + size * 0.06f),
-                  ImGui::GetColorU32(WithAlpha(t.accent, 0.10f + 0.18f * pulse)),
-                  size * 0.34f, 0, ImMax(1.0f, size * 0.02f));
-    // Split-V emblem in white with a shaded second stroke.
-    draw->AddQuadFilled(ImVec2(c.x - size * 0.24f, c.y - size * 0.19f),
-                        ImVec2(c.x - size * 0.12f, c.y - size * 0.19f),
-                        ImVec2(c.x + size * 0.025f, c.y + size * 0.15f),
-                        ImVec2(c.x - size * 0.04f, c.y + size * 0.23f),
-                        IM_COL32(255, 255, 255, 235));
-    draw->AddQuadFilled(ImVec2(c.x + size * 0.14f, c.y - size * 0.19f),
-                        ImVec2(c.x + size * 0.25f, c.y - size * 0.19f),
-                        ImVec2(c.x + size * 0.025f, c.y + size * 0.23f),
-                        ImVec2(c.x - size * 0.025f, c.y + size * 0.12f),
-                        ImGui::GetColorU32(WithAlpha(t.onAccent, 0.55f)));
+    const float r = size * 0.46f;
+    const ImU32 base = ImGui::GetColorU32(ImVec4(0.07f, 0.16f, 0.16f, 1.0f));
+    const ImU32 edge = ImGui::GetColorU32(ImVec4(0.42f, 0.71f, 0.63f, 1.0f));
+    const ImU32 mark = ImGui::GetColorU32(ImVec4(0.91f, 0.96f, 0.91f, 1.0f));
+    draw->AddCircleFilled(c, r, base, 40);
+    draw->AddCircle(c, r - size * 0.035f, edge, 40, ImMax(1.0f, size * 0.025f));
+    // Two offset strokes form a V with a narrow break through its lower point.
+    draw->AddQuadFilled(ImVec2(c.x - size * 0.25f, c.y - size * 0.20f),
+                        ImVec2(c.x - size * 0.13f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.16f),
+                        ImVec2(c.x - size * 0.04f, c.y + size * 0.24f), mark);
+    draw->AddQuadFilled(ImVec2(c.x + size * 0.15f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.26f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.24f),
+                        ImVec2(c.x - size * 0.025f, c.y + size * 0.13f), edge);
     ImGui::End();
     ImGui::PopStyleVar(3);
 }
 
-// Builds the compact license chip shown in the title bar.
-void BuildLicenseChip(char* out, size_t outSize) {
-    if (g_LicenseExpiryMs == 0) {
-        snprintf(out, outSize, "LIFETIME");
+void RenderUI() {
+    ImGuiIO& io = ImGui::GetIO();
+    if (!g_MenuOpen) {
+        RenderMenuBubble();
         return;
     }
-    const double left = std::max(0.0, g_LicenseDeadline - GetMonotonicTimeSeconds());
-    if (left >= 86400.0) {
-        const time_t expiration = static_cast<time_t>(g_LicenseExpiryMs / 1000);
-        struct tm local = {};
-        localtime_r(&expiration, &local);
-        snprintf(out, outSize, "%02d-%02d-%04d", local.tm_mday, local.tm_mon + 1,
-                 local.tm_year + 1900);
-    } else {
-        const int seconds = static_cast<int>(left);
-        snprintf(out, outSize, "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60,
-                 seconds % 60);
-    }
-}
 
-// Title bar: gradient hairline, emblem, brand, FPS, license chip, close.
-// Dragging anywhere on the bar moves the window (the window is NoMove).
-void DrawTitleBar(float winW) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const Theme& t = g_Theme;
-    const ImVec2 winPos = ImGui::GetWindowPos();
-    const float tbH = U(46.0f);
-    const float r = U(14.0f);
-    // Accent hairline along the top edge, inset past the rounded corners.
-    dl->AddRectFilledMultiColor(ImVec2(winPos.x + r, winPos.y),
-                                ImVec2(winPos.x + winW - r, winPos.y + U(3.0f)),
-                                ImGui::GetColorU32(t.accent),
-                                ImGui::GetColorU32(WithAlpha(t.accent, 0.20f)),
-                                ImGui::GetColorU32(WithAlpha(t.accent, 0.20f)),
-                                ImGui::GetColorU32(t.accent));
-    // Right cluster first so the drag region can stop before it.
-    char chip[48];
-    BuildLicenseChip(chip, sizeof(chip));
-    const ImVec2 chipTs = ImGui::CalcTextSize(chip);
-    const ImVec2 chipSize(chipTs.x + U(20.0f), chipTs.y + U(10.0f));
-    const float closeW = U(30.0f);
-    const float rightStart = winPos.x + winW - U(12.0f) - closeW - U(10.0f) - chipSize.x;
-    const ImVec2 chipPos(rightStart, winPos.y + (tbH - chipSize.y) * 0.5f);
-    dl->AddRectFilled(chipPos, ImVec2(chipPos.x + chipSize.x, chipPos.y + chipSize.y),
-                      ImGui::GetColorU32(t.accentSoft), chipSize.y * 0.5f);
-    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(chipPos.x + U(10.0f), chipPos.y + (chipSize.y - chipTs.y) * 0.5f),
-                ImGui::GetColorU32(t.ok), chip);
-    // FPS between brand and chip.
-    char fps[32];
-    snprintf(fps, sizeof(fps), "%.0f FPS", ImGui::GetIO().Framerate);
-    const ImVec2 fpsTs = ImGui::CalcTextSize(fps);
-    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                ImVec2(rightStart - U(14.0f) - fpsTs.x, winPos.y + (tbH - fpsTs.y) * 0.5f),
-                ImGui::GetColorU32(t.textFaint), fps);
-    // Drag region (left of the right cluster).
-    ImGui::SetCursorPos(ImVec2(U(8.0f), U(5.0f)));
-    const float dragW = ImMax(U(60.0f), rightStart - winPos.x - U(8.0f));
-    ImGui::InvisibleButton("##drag", ImVec2(dragW, tbH - U(10.0f)));
-    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f)) {
-        ImVec2 np = ImGui::GetWindowPos();
-        np.x += ImGui::GetIO().MouseDelta.x;
-        np.y += ImGui::GetIO().MouseDelta.y;
-        if (g_Width > 0 && g_Height > 0) {
-            const float minVisible = ImMin(U(48.0f), ImMin((float)g_Width, (float)g_Height));
-            np.x = ImClamp(np.x, -winW + minVisible, (float)g_Width - minVisible);
-            np.y = ImClamp(np.y, 0.0f, (float)g_Height - minVisible);
+    float maxWinW = (g_Width > 0) ? ImMax(160.0f, (float)g_Width - 32.0f) : 320.0f * g_Scale;
+    float maxWinH = (g_Height > 0) ? ImMax(140.0f, (float)g_Height - 48.0f) : 260.0f * g_Scale;
+    ImVec2 defaultPos(16.0f * g_Scale, 32.0f * g_Scale);
+    if (g_Width > 0 && defaultPos.x > (float)g_Width - 160.0f) {
+        defaultPos.x = 16.0f;
+    }
+    if (g_Height > 0 && defaultPos.y > (float)g_Height - 140.0f) {
+        defaultPos.y = 24.0f;
+    }
+    ImGui::SetNextWindowPos(defaultPos, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(
+            ImVec2(ImMin(380.0f * g_Scale, maxWinW), ImMin(420.0f * g_Scale, maxWinH)),
+            ImGuiCond_FirstUseEver);
+
+    // Ignore an old saved collapsed title bar; the close button now uses the bubble.
+    ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+    ImGui::Begin("Void Mod", &g_MenuOpen, ImGuiWindowFlags_NoCollapse);
+    if (!g_MenuOpen) {
+        ImGui::End();
+        RenderMenuBubble();
+        return;
+    }
+
+    if (g_ClampWindowNextFrame && g_Width > 0 && g_Height > 0) {
+        g_ClampWindowNextFrame = false;
+        ImVec2 pos = ImGui::GetWindowPos();
+        ImVec2 size = ImGui::GetWindowSize();
+        float clampedW = ImMin(size.x, ImMax(160.0f, (float)g_Width - 16.0f));
+        float clampedH = ImMin(size.y, ImMax(140.0f, (float)g_Height - 16.0f));
+        if (clampedW != size.x || clampedH != size.y) {
+            ImGui::SetWindowSize(ImVec2(clampedW, clampedH));
+            size = ImVec2(clampedW, clampedH);
         }
-        ImGui::SetWindowPos(np);
+        float minVisible = ImMin(48.0f * g_Scale, ImMin(size.x, size.y));
+        float clampedX = ImClamp(pos.x, -size.x + minVisible, (float)g_Width - minVisible);
+        float clampedY = ImClamp(pos.y, 0.0f, (float)g_Height - minVisible);
+        if (clampedX != pos.x || clampedY != pos.y) {
+            ImGui::SetWindowPos(ImVec2(clampedX, clampedY));
+        }
     }
-    // Branding drawn over the drag region (no items, so no overlap issues).
-    const ImVec2 c0(winPos.x + U(18.0f), winPos.y + tbH * 0.5f);
-    const float emR = U(12.0f);
-    dl->AddCircleFilled(c0, emR, ImGui::GetColorU32(t.accent), 28);
-    {
-        const ImVec2 vs = ImGui::CalcTextSize("V");
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(c0.x - vs.x * 0.5f, c0.y - vs.y * 0.5f),
-                    ImGui::GetColorU32(t.onAccent), "V");
-    }
-    const float savedScale = ImGui::GetStyle().FontScaleMain;
-    ImGui::GetStyle().FontScaleMain = savedScale * 1.14f;
-    const ImVec2 brandTs = ImGui::CalcTextSize("VOID MOD");
-    ImGui::GetStyle().FontScaleMain = savedScale;
-    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 1.14f,
-                ImVec2(c0.x + emR + U(10.0f), winPos.y + (tbH - brandTs.y * 1.14f) * 0.5f),
-                ImGui::GetColorU32(t.text), "VOID MOD");
-    // Close button.
-    ImGui::SetCursorScreenPos(ImVec2(winPos.x + winW - U(12.0f) - closeW,
-                                     winPos.y + (tbH - U(30.0f)) * 0.5f));
-    if (ImGui::Button("X", ImVec2(closeW, U(30.0f)))) g_MenuOpen = false;
-    // Separator with a short accent lead-in.
-    const ImVec2 sep(winPos.x, winPos.y + tbH);
-    dl->AddRectFilled(sep, ImVec2(sep.x + winW, sep.y + U(1.0f)),
-                      ImGui::GetColorU32(t.border));
-    dl->AddRectFilled(sep, ImVec2(sep.x + U(72.0f), sep.y + U(1.5f)),
-                      ImGui::GetColorU32(t.accent));
-    ImGui::SetCursorPosY(tbH + U(1.0f));
-}
 
-// License screen: centered brand card with key input and primary actions.
-void DrawLicenseScreen(float winW) {
-    const Theme& t = g_Theme;
-    const float pad = U(26.0f);
-    const float contentW = winW - pad * 2.0f;
-    ImGui::SetCursorPos(ImVec2(pad, U(70.0f)));
-    const float savedScale = ImGui::GetStyle().FontScaleMain;
-    ImGui::GetStyle().FontScaleMain = savedScale * 1.35f;
-    ImGui::TextColored(t.accent, "AKSES LISENSI");
-    ImGui::GetStyle().FontScaleMain = savedScale;
-    ImGui::SetCursorPosX(pad);
-    ImGui::TextColored(t.textDim, "Masuk untuk membuka kontrol Void Mod.");
-    ImGui::SetCursorPosX(pad);
-    ImGui::Dummy(ImVec2(0.0f, U(14.0f)));
-    ImGui::SetCursorPosX(pad);
-    ImGui::TextColored(t.textDim, "Masukan Key:");
-    ImGui::SetCursorPosX(pad);
-    ImGui::SetNextItemWidth(contentW);
-    ImGui::InputText("##licensekey", g_LicenseInput, sizeof(g_LicenseInput),
-                     ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_Password);
-    ImGui::SetCursorPosX(pad);
-    ImGui::Dummy(ImVec2(0.0f, U(10.0f)));
-    ImGui::SetCursorPosX(pad);
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const float half = ImMax(1.0f, (contentW - gap) * 0.5f);
-    if (ImGui::Button("Paste", ImVec2(half, U(40.0f)))) g_LicenseAction = 1;
-    ImGui::SameLine();
-    if (AccentButton("Login", ImVec2(half, U(40.0f)))) {
-        g_LicenseAction = 2;
-        g_LicenseMessage = "Memvalidasi...";
+    if (!g_LicenseValid) {
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "AKSES LISENSI");
+        ImGui::TextWrapped("Masuk untuk membuka kontrol Void Mod.");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Masukan Key:");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText("##licensekey", g_LicenseInput, sizeof(g_LicenseInput),
+                         ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_Password);
+        const float loginButtonWidth = ImMax(1.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+        if (ImGui::Button("Paste", ImVec2(loginButtonWidth, 32.0f * g_Scale))) g_LicenseAction = 1;
+        ImGui::SameLine();
+        if (ImGui::Button("Login", ImVec2(loginButtonWidth, 32.0f * g_Scale))) { g_LicenseAction = 2; g_LicenseMessage = "Memvalidasi..."; }
+        if (!g_LicenseMessage.empty()) ImGui::TextWrapped("%s", g_LicenseMessage.c_str());
+        ImGui::End();
+        return;
     }
-    if (!g_LicenseMessage.empty()) {
-        ImGui::SetCursorPosX(pad);
-        ImGui::TextWrapped("%s", g_LicenseMessage.c_str());
+    if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so...");
+    ImGui::Text("FPS: %.1f", io.Framerate);
+    if (g_LicenseExpiryMs == 0) ImGui::TextUnformatted("Exp: Lifetime");
+    else {
+        double left = std::max(0.0, g_LicenseDeadline - GetMonotonicTimeSeconds());
+        if (left >= 86400.0) {
+            time_t expiration = static_cast<time_t>(g_LicenseExpiryMs / 1000);
+            struct tm local = {};
+            localtime_r(&expiration, &local);
+            ImGui::Text("Exp: %02d-%02d-%04d", local.tm_mday, local.tm_mon + 1, local.tm_year + 1900);
+        } else {
+            int seconds = static_cast<int>(left);
+            ImGui::Text("Exp: %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+        }
     }
-}
-
-// Feature card grid for the five cheat pages (unchanged semantics).
-void DrawFeaturePage(int page) {
-    if (page == 0) { // Player: survivability and damage output.
-        CardBegin("survivability", "SURVIVABILITY");
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    static const char* const pages[] = {"Player", "Weapon", "Match", "Economy", "Misc"};
+    static const char* const details[] = {"Ketahanan dan serangan", "Tembakan dan senjata",
+                                         "Waktu dan cuaca", "Saldo dan progres", "Lainnya"};
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    const bool compact = availableWidth < 265.0f * g_Scale;
+    const float railWidth = 87.0f * g_Scale;
+    if (compact) {
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const int columns = availableWidth < 235.0f * g_Scale ? 2 : 3;
+        const float itemWidth = ImMax(1.0f, (availableWidth - (columns - 1) * gap) / columns);
+        for (int i = 0; i < 5; ++i) {
+            if (i % columns != 0) ImGui::SameLine();
+            if (NavigationItem(pages[i], g_SelectedPage == i, itemWidth)) g_SelectedPage = i;
+        }
+        ImGui::Spacing();
+    } else {
+        ImGui::BeginChild("##navigation", ImVec2(railWidth, 0));
+        for (int i = 0; i < 5; ++i)
+            if (NavigationItem(pages[i], g_SelectedPage == i, -1.0f)) g_SelectedPage = i;
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
+    ImGui::PushID(g_SelectedPage); // Keep scroll positions separate for each page.
+    ImGui::BeginChild("##page", ImVec2(0, 0));
+    ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
+    ImGui::TextDisabled("%s", details[g_SelectedPage]);
+    ImGui::Spacing();
+    // Player page: survivability and damage output.
+    if (g_SelectedPage == 0) {
         IntHookControl("Tank HP", "##tankhp", g_TankHP);
         BoolHookControl("No Damage", g_ApplyHit);
-        CardEnd();
-        CardBegin("offense", "OFFENSE");
         FloatHookControl("Damage", "##damage", g_DamageMult, 1.0f, 10.0f);
         FloatHookControl("Enemy Damage", "##enemydamage", g_EnemyDamage, 0.0f, 5.0f);
-        CardEnd();
     }
-    if (page == 1) { // Weapon: aim assist, readiness, cooldowns, velocity.
-        CardBegin("combat", "COMBAT");
+    // Weapon page: aim assist, readiness, cooldowns, shot budget, velocity.
+    if (g_SelectedPage == 1) {
         BoolHookControl("Auto Aim", g_AutoAim);
         BoolHookControl("Ready Shot", g_ReadyShot);
         BoolHookControl("No Cooldown", g_CooldownTurns);
-        CardEnd();
-        CardBegin("ballistics", "BALLISTICS");
         IntHookControl("Shots", "##shots", g_Shots);
         FloatHookControl("Shot Speed", "##shotspeed", g_ShotSpeed, 1.0f, 10.0f);
-        CardEnd();
     }
-    if (page == 2) { // Match: turn timer, wind, bot accuracy.
-        CardBegin("timer", "TIMER & WEATHER");
+    // Match page: turn timer, wind, bot accuracy.
+    if (g_SelectedPage == 2) {
         FloatHookControl("Turn Time", "##turntime", g_TurnRemaining, 10.0f, 600.0f);
         BoolHookControl("No Wind", g_NoWind);
-        CardEnd();
-        CardBegin("ai", "OPPONENT AI");
         FloatHookControl("Bot Accuracy", "##botaccuracy", g_BotAccuracySvc, 0.0f, 1.0f);
-        CardEnd();
     }
-    if (page == 3) { // Economy: wallet set (queued), free chest, XP boost.
-        CardBegin("wallet", "WALLET");
+    // Economy page: wallet set (queued), free chest, XP boost.
+    if (g_SelectedPage == 3) {
         ImGui::BeginDisabled(!g_CoinsChange || !g_WalletCoinsHook.available);
-        ImGui::TextColored(g_Theme.textDim, "Coins");
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        const float setW = ImMax(U(72.0f), ImGui::GetContentRegionAvail().x * 0.30f);
-        ImGui::SetNextItemWidth(-(setW + gap));
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Coins");
+        ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputInt("##coins-to-set", &g_NewCoins);
         g_NewCoins = std::max(0, g_NewCoins);
-        ImGui::SameLine();
-        ImGui::Button("Set##coins", ImVec2(setW, 0));
-        if (ImGui::IsItemClicked()) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
-        ImGui::TextColored(g_Theme.textDim, "Gems");
-        ImGui::SetNextItemWidth(-(setW + gap));
+        if (ImGui::Button("Set##coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Gems");
+        ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputInt("##gems-to-set", &g_NewGems);
         g_NewGems = std::max(0, g_NewGems);
-        ImGui::SameLine();
-        ImGui::Button("Set##gems", ImVec2(setW, 0));
-        if (ImGui::IsItemClicked()) g_QueuedGems.store(g_NewGems, std::memory_order_release);
+        if (ImGui::Button("Set##gems")) g_QueuedGems.store(g_NewGems, std::memory_order_release);
         if (g_QueuedCoins.load() >= 0 || g_QueuedGems.load() >= 0) {
-            ImGui::TextColored(g_Theme.textFaint, "Waiting for wallet read");
+            ImGui::TextUnformatted("Waiting for wallet read");
             if (ImGui::Button("Cancel Pending")) {
                 g_QueuedCoins.store(-1, std::memory_order_release);
                 g_QueuedGems.store(-1, std::memory_order_release);
             }
         }
         ImGui::EndDisabled();
-        CardEnd();
-        CardBegin("rewards", "REWARDS");
+        ImGui::Spacing();
         MemoryPatch* chestPatches[2] = {&hexPatches.TimerChestAvailable,
                                         &hexPatches.TimerChestTimeNeed};
         PatchGroupCheckbox("Free Chest", &isFreeChest, chestPatches, 2);
         IntHookControl("XP Boost", "##xpboost", g_XpBoost);
-        CardEnd();
     }
-    if (page == 4) { // Misc: ads (policy + manager + SDK gates, client-only).
-        CardBegin("ads", "ADVERTISING");
+    // Misc page: ads (policy + manager + SDK gates, client-only).
+    if (g_SelectedPage == 4) {
         MemoryPatch* adPatches[] = {
             &hexPatches.NoInterstitial, &hexPatches.AdsDisabledFlag,
             &hexPatches.NoAdsActiveFlag, &hexPatches.NoRewarded,
@@ -1596,207 +1120,13 @@ void DrawFeaturePage(int page) {
             &hexPatches.BannerLoadRet, &hexPatches.AdManagerBannerLoadRet};
         PatchGroupCheckbox("No Ads", &isNoAds, adPatches,
                            (int)(sizeof(adPatches) / sizeof(adPatches[0])));
-        ImGui::TextColored(g_Theme.textFaint, "Semua iklan (interstitial, rewarded, banner)");
-        CardEnd();
+        ImGui::TextDisabled("Semua iklan (interstitial, rewarded, banner)");
     }
-}
-
-// Settings page: display scale, theme accent, config import/export.
-void DrawSettingsPage() {
-    CardBegin("tampilan", "TAMPILAN");
-    ImGui::TextColored(g_Theme.textDim, "Menu Scale");
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::SliderFloat("##menu-scale", &g_MenuScale, 0.70f, 1.50f, "%.2f"))
-        MarkConfigDirty();
-    ImGui::TextColored(g_Theme.textFaint, "Ukuran menu utama");
-    ImGui::Spacing();
-    ImGui::TextColored(g_Theme.textDim, "Bubble Scale");
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::SliderFloat("##bubble-scale", &g_BubbleScale, 0.50f, 2.00f, "%.2f"))
-        MarkConfigDirty();
-    ImGui::TextColored(g_Theme.textFaint, "Ukuran gelembung launcher");
-    CardEnd();
-
-    CardBegin("tema", "TEMA WARNA");
-    static const struct { const char* name; ImVec4 col; } kPresets[] = {
-        {"Emerald", {0.36f, 0.69f, 0.57f, 1.0f}},
-        {"Ocean", {0.30f, 0.62f, 0.89f, 1.0f}},
-        {"Violet", {0.66f, 0.52f, 0.95f, 1.0f}},
-        {"Amber", {0.95f, 0.72f, 0.30f, 1.0f}},
-        {"Rose", {0.93f, 0.44f, 0.55f, 1.0f}},
-    };
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const int columns = 3;
-    const float chipW = ImMax(1.0f, (ImGui::GetContentRegionAvail().x - (columns - 1) * gap) / columns);
-    for (int i = 0; i < (int)(sizeof(kPresets) / sizeof(kPresets[0])); ++i) {
-        if (i % columns != 0) ImGui::SameLine();
-        const bool active = ImFabs(g_AccentColor.x - kPresets[i].col.x) < 0.02f &&
-                            ImFabs(g_AccentColor.y - kPresets[i].col.y) < 0.02f &&
-                            ImFabs(g_AccentColor.z - kPresets[i].col.z) < 0.02f;
-        ImGui::PushID(i);
-        if (active) {
-            ImGui::PushStyleColor(ImGuiCol_Button, g_Theme.accentSoft);
-            ImGui::PushStyleColor(ImGuiCol_Text, g_Theme.accent);
-        }
-        if (ImGui::Button(kPresets[i].name, ImVec2(chipW, 0))) {
-            ApplyAccent(kPresets[i].col);
-            MarkConfigDirty();
-        }
-        if (active) ImGui::PopStyleColor(2);
-        ImGui::PopID();
-    }
-    ImGui::Spacing();
-    float col[3] = {g_AccentColor.x, g_AccentColor.y, g_AccentColor.z};
-    ImGui::SetNextItemWidth(-1.0f);
-    if (ImGui::ColorEdit3("##custom-accent", col,
-                          ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoInputs)) {
-        ApplyAccent(ImVec4(col[0], col[1], col[2], 1.0f));
-        MarkConfigDirty();
-    }
-    ImGui::TextColored(g_Theme.textFaint, "Warna aksen kustom");
-    CardEnd();
-
-    CardBegin("config", "CONFIG");
-    const float cfgGap = ImGui::GetStyle().ItemSpacing.x;
-    const float cfgW = ImMax(1.0f, (ImGui::GetContentRegionAvail().x - 2.0f * cfgGap) / 3.0f);
-    if (ImGui::Button("Export Config", ImVec2(cfgW, 0))) {
-        g_ConfigExportText = SerializeConfig();
-        g_ConfigAction = 1;
-        g_ConfigStatus = "Config disalin ke clipboard";
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Import Config", ImVec2(cfgW, 0))) {
-        g_ConfigAction = 2;
-        g_ConfigStatus = "Membaca clipboard...";
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Reset Defaults", ImVec2(cfgW, 0))) {
-        DisableLicensedFeatures();
-        g_MenuScale = 1.0f;
-        g_BubbleScale = 1.0f;
-        ApplyAccent(ImVec4(0.36f, 0.69f, 0.57f, 1.0f));
-        g_NewCoins = 9999;
-        g_NewGems = 99;
-        MarkConfigDirty();
-        g_ConfigStatus = "Setelan direset";
-    }
-    if (!g_ConfigStatus.empty())
-        ImGui::TextColored(g_Theme.textDim, "%s", g_ConfigStatus.c_str());
-    ImGui::TextColored(g_Theme.textFaint,
-                       "Export/Import memakai clipboard perangkat");
-    CardEnd();
-}
-
-void RenderUI() {
-    ApplyUiStyle();
-    if (!g_ConfigLoaded) {
-        g_ConfigLoaded = true;
-        LoadConfigFile();
-    }
-    if (g_ConfigDirty && GetMonotonicTimeSeconds() >= g_ConfigSaveAt) {
-        g_ConfigDirty = false;
-        SaveConfigFile();
-    }
-
-    if (!g_MenuOpen) {
-        RenderMenuBubble();
-        return;
-    }
-
-    const float screenW = ImMax(1.0f, static_cast<float>(g_Width));
-    const float screenH = ImMax(1.0f, static_cast<float>(g_Height));
-    const float winW = ImClamp(U(430.0f), 260.0f, screenW - 16.0f);
-    const float winH = ImClamp(U(540.0f), 260.0f, screenH - 16.0f);
-    ImGui::SetNextWindowPos(ImVec2(U(16.0f), U(28.0f)), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Always);
-    ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
-    ImGui::Begin("Void Mod", &g_MenuOpen,
-                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    if (!g_MenuOpen) {
-        ImGui::End();
-        RenderMenuBubble();
-        return;
-    }
-
-    if (g_ClampWindowNextFrame && g_Width > 0 && g_Height > 0) {
-        g_ClampWindowNextFrame = false;
-        const ImVec2 pos = ImGui::GetWindowPos();
-        const float minVisible = ImMin(U(48.0f), ImMin(screenW, screenH));
-        const float clampedX = ImClamp(pos.x, -winW + minVisible, screenW - minVisible);
-        const float clampedY = ImClamp(pos.y, 0.0f, screenH - minVisible);
-        if (clampedX != pos.x || clampedY != pos.y)
-            ImGui::SetWindowPos(ImVec2(clampedX, clampedY));
-    }
-
-    DrawTitleBar(winW);
-
-    if (!g_LicenseValid) {
-        DrawLicenseScreen(winW);
-        ImGui::End();
-        return;
-    }
-
-    static const char* const pages[] = {"Player", "Weapon", "Match", "Economy", "Misc", "Settings"};
-    static const char* const details[] = {"Ketahanan dan serangan", "Tembakan dan senjata",
-                                         "Waktu dan cuaca", "Saldo dan progres", "Lainnya",
-                                         "Tampilan, tema, config"};
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::BeginChild("##body", ImVec2(0, 0));
-    ImGui::PopStyleVar();
-    const float bodyAvail = ImGui::GetContentRegionAvail().x;
-    const bool compact = bodyAvail < U(580.0f);
-    if (compact) {
-        // Horizontal chip nav above the page (narrow windows). Fixed height
-        // so the page child below still gets the remaining space.
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        const int columns = bodyAvail < U(380.0f) ? 2 : 3;
-        const float innerAvail = bodyAvail - 2.0f * U(12.0f);
-        const float itemW = ImMax(1.0f, (innerAvail - (columns - 1) * gap) / columns);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(12.0f), U(8.0f)));
-        ImGui::BeginChild("##navrow", ImVec2(0, U(52.0f)), 0, ImGuiWindowFlags_NoScrollbar);
-        ImGui::PopStyleVar();
-        for (int i = 0; i < 6; ++i) {
-            if (i % columns != 0) ImGui::SameLine();
-            if (NavigationItem(pages[i], g_SelectedPage == i, itemW)) g_SelectedPage = i;
-        }
-        ImGui::EndChild();
-        if (!g_PatchesReady)
-            ImGui::TextColored(g_Theme.textFaint, "Menunggu libil2cpp.so...");
-    } else {
-        const float railW = U(112.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(8.0f), U(12.0f)));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, WithAlpha(ImVec4(1, 1, 1, 1), 0.028f));
-        ImGui::BeginChild("##rail", ImVec2(railW, 0));
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
-        for (int i = 0; i < 6; ++i)
-            if (NavigationItem(pages[i], g_SelectedPage == i, -1.0f)) g_SelectedPage = i;
-        if (!g_PatchesReady)
-            ImGui::TextColored(g_Theme.textFaint, "Menunggu libil2cpp.so...");
-        ImGui::EndChild();
-        ImGui::SameLine();
-    }
-    ImGui::PushID(g_SelectedPage); // Keep scroll positions separate for each page.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(U(14.0f), U(12.0f)));
-    ImGui::BeginChild("##page", ImVec2(0, 0));
-    ImGui::PopStyleVar();
-    {
-        const float savedScale = ImGui::GetStyle().FontScaleMain;
-        ImGui::GetStyle().FontScaleMain = savedScale * 1.18f;
-        ImGui::TextColored(g_Theme.text, "%s", pages[g_SelectedPage]);
-        ImGui::GetStyle().FontScaleMain = savedScale;
-        ImGui::TextColored(g_Theme.textFaint, "%s", details[g_SelectedPage]);
-        ImGui::Dummy(ImVec2(0.0f, U(8.0f)));
-    }
-    if (g_SelectedPage <= 4) DrawFeaturePage(g_SelectedPage);
-    else DrawSettingsPage();
     ImGui::EndChild();
     ImGui::PopID();
-    ImGui::EndChild();
     ImGui::End();
 }
+
 
 } // namespace
 
@@ -1829,48 +1159,6 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicensePaste(JNIEnv* env, jclass, j
     }
     pthread_mutex_unlock(&g_ContextMutex);
     env->ReleaseStringUTFChars(text, value);
-}
-// Settings > Config: Java polls the action once per frame, moves the
-// payload through the Android clipboard, and hands imports back here.
-JNIEXPORT jint JNICALL
-Java_com_aide_imgui_ImGuiGLSurfaceView_nativeConfigAction(JNIEnv*, jclass, jlong viewId) {
-    pthread_mutex_lock(&g_ContextMutex);
-    int action = (g_ActiveViewId == viewId) ? g_ConfigAction : 0;
-    if (action) g_ConfigAction = 0;
-    pthread_mutex_unlock(&g_ContextMutex);
-    return action;
-}
-JNIEXPORT jstring JNICALL
-Java_com_aide_imgui_ImGuiGLSurfaceView_nativeConfigText(JNIEnv* env, jclass, jlong viewId) {
-    pthread_mutex_lock(&g_ContextMutex);
-    jstring text = env->NewStringUTF(
-            g_ActiveViewId == viewId ? g_ConfigExportText.c_str() : "");
-    pthread_mutex_unlock(&g_ContextMutex);
-    return text;
-}
-JNIEXPORT void JNICALL
-Java_com_aide_imgui_ImGuiGLSurfaceView_nativeConfigImport(JNIEnv* env, jclass, jlong viewId,
-                                                          jstring text) {
-    if (!text) return;
-    const char* chars = env->GetStringUTFChars(text, nullptr);
-    if (!chars) return;
-    pthread_mutex_lock(&g_ContextMutex);
-    if (g_ActiveViewId == viewId) {
-        if (!g_LicenseValid) {
-            g_ConfigStatus = "Lisensi tidak aktif";
-        } else if (chars[0] == '\0') {
-            g_ConfigStatus = "Clipboard kosong";
-        } else {
-            const int n = ApplyConfig(chars);
-            if (n >= 0) {
-                g_ConfigStatus = "Config diimpor (" + std::to_string(n) + " nilai)";
-            } else {
-                g_ConfigStatus = "Format config tidak dikenal";
-            }
-        }
-    }
-    pthread_mutex_unlock(&g_ContextMutex);
-    env->ReleaseStringUTFChars(text, chars);
 }
 JNIEXPORT void JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseState(JNIEnv* env, jclass, jboolean valid,
@@ -1928,10 +1216,44 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
         }
 
         g_Scale = (density >= 1.0f) ? (float)density : 1.0f;
-        // Full visual rebuild lives in RenderUI via ApplyUiStyle(); here we
-        // only seed the theme and force the first style pass.
-        ApplyAccent(g_AccentColor);
-        g_AppliedUiScale = -1.0f;
+
+        ImGuiStyle& style = ImGui::GetStyle();
+        ImGui::StyleColorsDark();
+        style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
+        style.ScrollbarSize = 8.0f;
+        style.WindowPadding = ImVec2(12.0f, 10.0f);
+        style.ItemSpacing = ImVec2(6.0f, 6.0f);
+        style.FramePadding = ImVec2(8.0f, 6.0f);
+        // Soft charcoal surfaces with a muted sage accent, never pure black.
+        style.Colors[ImGuiCol_Text] = ImVec4(0.94f, 0.95f, 0.93f, 1.0f);
+        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.64f, 0.69f, 0.68f, 1.0f);
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.18f, 0.20f, 0.21f, 1.0f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.18f, 0.20f, 0.21f, 1.0f);
+        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.21f, 0.23f, 0.24f, 1.0f);
+        style.Colors[ImGuiCol_Border] = ImVec4(0.36f, 0.40f, 0.40f, 0.65f);
+        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
+        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.25f, 0.30f, 0.29f, 1.0f);
+        style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.25f, 0.28f, 0.29f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.31f, 0.35f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.34f, 0.40f, 0.38f, 1.0f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.31f, 0.37f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.39f, 0.47f, 0.44f, 1.0f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.44f, 0.55f, 0.49f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.54f, 0.78f, 0.66f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.68f, 0.87f, 0.74f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.18f, 0.20f, 0.21f, 0.0f);
+        style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.40f, 0.45f, 0.44f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.52f, 0.59f, 0.56f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.60f, 0.71f, 0.65f, 1.0f);
+        style.Colors[ImGuiCol_Separator] = ImVec4(0.36f, 0.40f, 0.39f, 0.75f);
+        style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.34f, 0.56f, 0.47f, 0.70f);
+        style.FrameRounding = 6.0f;
+        style.GrabRounding = 6.0f;
+        style.WindowRounding = 6.0f;
+        style.TouchExtraPadding = ImVec2(4.0f, 4.0f);
+        style.ScaleAllSizes(g_Scale);
+        style.FontScaleDpi = g_Scale;
 
         g_ContextCreated = true;
     }
