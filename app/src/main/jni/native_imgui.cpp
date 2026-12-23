@@ -67,34 +67,8 @@ double g_LicenseDeadline = 0;
 // Patch state is accessed under g_ContextMutex by the render and setup threads.
 ImVec4 g_ClearColor = ImVec4(0.15f, 0.17f, 0.18f, 1.00f);
 
-// Tank Stars patches (constant returns, every RVA gap >= 16 bytes verified
-// against dump.cs - see docs/sweep-report.md for the line references).
-struct My_Patches {
-    // dump.cs:6707 ProposalManager.get_IsTimerChestAvailable -> return true
-    MemoryPatch TimerChestAvailable;
-    // dump.cs:6718 ProposalManager.get_TimerChestTimeNeed -> return 0
-    MemoryPatch TimerChestTimeNeed;
-    // No Ads group (docs/sweep-report.md): policy flags, manager gates and
-    // SDK entry points so no ad surface (interstitial, rewarded, banner)
-    // can render while the toggle is on.
-    // dump.cs:51771 AdvertisingAccessPolicy.get_CanShowInterstitial -> false
-    MemoryPatch NoInterstitial;
-    MemoryPatch AdsDisabledFlag;         // get_IsAdsDisabled -> true
-    MemoryPatch NoAdsActiveFlag;         // get_IsNoAdsActive -> true
-    MemoryPatch NoRewarded;              // get_CanShowRewarded -> false
-    MemoryPatch CanShowAdOff;            // AdvertisingManager.CanShowAd -> false
-    MemoryPatch VideoUnavailable;        // IsVideoAvailable -> false
-    MemoryPatch NoAdsNecessary;          // NecessaryGameData.IsNoAdsActive -> true
-    MemoryPatch MaxInterNotReady;        // IsInterstitialReady -> false
-    MemoryPatch MaxShowInterRet;         // ShowInterstitial -> ret
-    MemoryPatch MaxRewardedNotReady;     // IsRewardedAdReady -> false
-    MemoryPatch MaxShowRewardedRet;      // ShowRewardedAd -> ret
-    MemoryPatch BannerShowRet;           // ShowBannerView -> ret
-    MemoryPatch BannerLoadRet;           // BannerClient.LoadAd -> ret
-    MemoryPatch AdManagerBannerLoadRet;  // AdManagerBannerClient.LoadAd -> ret
-} hexPatches;
-bool isFreeChest = false;
-bool isNoAds = false;
+// Install readiness gate for the UI ("waiting for libil2cpp"); set once
+// the first hook pass has run in hack_thread.
 bool g_PatchesReady = false;
 
 // Hook callbacks can run on game threads while the render thread edits controls.
@@ -117,62 +91,53 @@ template <typename T> struct ValueHook {
 };
 
 // ---------------------------------------------------------------------------
-// Tank Stars feature states. Technique per target follows the dump.cs RVA gap:
-// gap < 16 bytes -> hook (patch would clobber the next prolog), gap >= 16 ->
-// patch for constant returns. Player gating uses TankHealth._isPlayerTank
-// (field offset 0x44, dump.cs:34947) and the captured Tank.get_IsPlayerTank
-// trampoline (dump.cs:9938) - field offsets are never mixed with RVAs.
+// Stumble Guys feature states. dump.cs is the Stumble Guys dump (Image 0
+// Stumble.Runtime, Image 1 quantum.code); techniques follow the dump.cs RVA
+// gap rule - hooks only, no constant-return patches. Instance field offsets
+// are cited per field and never mixed with RVAs. FP is an 8-byte fixed-point
+// (dump.cs:1006008 SIZE = 8, RAW_ONE 65536); QBoolean is a 4-byte int
+// (dump.cs:807838 SIZE = 4).
 // ---------------------------------------------------------------------------
 
-// Player page ---------------------------------------------------------------
-ValueHook<int> g_TankHP(5000);            // dump.cs:34971 TankHealth.get_HealthPoints
-ValueHook<int> g_TankHPTankShadow(5000);  // dump.cs:9866 Tank.get_HealthPoints
-ValueHook<int> g_TankMaxHPShadow(5000);   // dump.cs:34989 TankHealth.get_MaxHealthPoints
-ValueHook<int> g_TankMaxHPTankShadow(5000); // dump.cs:9863 Tank.get_MaxHealthPoints
-ValueHook<bool> g_ApplyHit(false);        // dump.cs:35005 TankHealth.ApplyHit
-ValueHook<bool> g_PlayerTankProbe(false); // dump.cs:9938 capture, never enabled
-ValueHook<float> g_DamageMult(1.0f);      // dump.cs:9801 Tank.get_DamageMultiplier
-ValueHook<float> g_EnemyDamage(1.0f);     // dump.cs:5975 LevelManager enemy damage
+// Player page: local FallGirl field sync from the movement tick.
+ValueHook<float> g_MoveSpeed(1.0f);  // dump.cs:294305 FallGirl.MaxSpeed 0x118
+ValueHook<bool> g_NoStun(false);     // dump.cs:294334 FallGirl.Stunned 0x94
+ValueHook<bool> g_Godmode(false);    // dump.cs:294286 FallGirl.Invincible 0x5C
 
-// Weapon page ---------------------------------------------------------------
-ValueHook<bool> g_AutoAim(false);         // dump.cs:9976
-ValueHook<bool> g_ReadyShot(false);       // dump.cs:9929
-ValueHook<bool> g_CooldownTurns(false);   // dump.cs:77369 (UI-bound primary)
-ValueHook<bool> g_CooldownStart(false);   // dump.cs:77366 shadow
-ValueHook<bool> g_RemainingCooldown(false); // dump.cs:68174 shadow
-ValueHook<bool> g_CooldownFinished(false);  // dump.cs:68181 shadow
-ValueHook<int> g_Shots(999);              // dump.cs:68672
-ValueHook<float> g_ShotSpeed(1.0f);       // dump.cs:9808
+// Capture-only hooks (never enabled): raw install results chain feature
+// availability in FinalizeAvailability.
+ValueHook<bool> g_StateProbe(false);     // dump.cs:41670 GameManager.OnGameplayStateChanged
+ValueHook<bool> g_MovementProbe(false);  // dump.cs:333352 MovementSystem.Update
+ValueHook<bool> g_SetStateProbe(false);  // dump.cs:294499 FallGirlPlayerData.SetGameState
+ValueHook<bool> g_IsPlayingProbe(false); // dump.cs:294502 FallGirlPlayerData.IsPlaying
+ValueHook<bool> g_AiMoveProbe(false);    // dump.cs:333403 MovementSystem.ShouldUseAiMovement
 
-// Match page ----------------------------------------------------------------
-ValueHook<float> g_TurnRemaining(60.0f);  // dump.cs:67561 (UI-bound primary)
-ValueHook<float> g_CurrentTimer(60.0f);   // dump.cs:67661 shadow
-ValueHook<float> g_TimerDuration(60.0f);  // dump.cs:74229 shadow
-ValueHook<bool> g_NoWind(false);          // dump.cs:65295 (UI-bound primary)
-ValueHook<float> g_WindPhysics(0.0f);     // dump.cs:12239 shadow
-ValueHook<float> g_WindContext(0.0f);     // dump.cs:74484 shadow
-ValueHook<float> g_BotAccuracySvc(0.0f);  // dump.cs:71104 (UI-bound primary)
-ValueHook<float> g_BotAccuracyData(0.0f); // dump.cs:71893 shadow (struct)
-ValueHook<float> g_MoveSpeed(1.0f);     // dump.cs:10342 TankEngine.speed (field sync)
-ValueHook<bool> g_InfiniteFuel(false);  // dump.cs:10352 gasReducePerSecond (field sync)
-ValueHook<float> g_MoveSpeedGet(1.0f);  // dump.cs:10442 get_Speed (getter belt)
+// Round action queue: button presses only set flags; RunQueuedActions()
+// drains them on the game thread (state/movement/data hooks).
+std::atomic<int> g_EliminatePending{0};
+std::atomic<int> g_QualifyPending{0};
+std::atomic<int> g_EliminateFired{-1}; // -1 idle, >=0 opponents, -2 failed
+std::atomic<int> g_QualifyFired{0};    // 0 idle, 1 applied, -2 failed
 
-// Economy page --------------------------------------------------------------
-// Wallet writes use direct CoinsWallet/GemsWallet.ChangeCurrency pointers
-// (dump.cs:42805 / 42859) - setters are never hooked. ChangeCurrency is
-// treated as a delta(amount) adjustment consistent with Spend()/Add();
-// the assumption is documented in docs/sweep-report.md.
-typedef void (*CoinsChangeFn)(void* instance, int amount, const void* method);
-typedef void (*GemsChangeFn)(void* instance, int amount, const void* method);
-CoinsChangeFn g_CoinsChange = nullptr;
-GemsChangeFn g_GemsChange = nullptr;
-std::atomic<int> g_QueuedCoins{-1}, g_QueuedGems{-1};
-thread_local bool g_ApplyingCoins = false;
-thread_local bool g_ApplyingGems = false;
-int g_NewCoins = 9999, g_NewGems = 99;
-ValueHook<int> g_WalletCoinsHook(0); // dump.cs:42802 CoinsWallet.Get
-ValueHook<int> g_WalletGemsHook(0);  // dump.cs:42856 GemsWallet.Get
-ValueHook<int> g_XpBoost(10);        // dump.cs:116197 ChangeExperience
+// Runtime captures (game thread writes; render thread reads atomics only).
+std::atomic<void*> g_GameTargetManager{nullptr};
+std::atomic<bool> g_LocalCaptured{false};
+std::atomic<uint64_t> g_LocalEntity{0};  // EntityRef raw 8 (dump.cs:802701 SIZE 8)
+std::atomic<uint32_t> g_LocalPlayer{0};  // PlayerRef raw 4 (dump.cs:808090 SIZE 4)
+std::atomic<void*> g_LocalData{nullptr}; // local FallGirlPlayerData snapshot
+std::atomic<void*> g_Frame{nullptr};     // last seen Quantum Frame*
+std::atomic<unsigned char> g_GameplayState{0}; // GameplayState (dump.cs:276928)
+std::atomic<int> g_SnapCount{0};
+
+// Per-player FallGirlPlayerData snapshots (atomic slots): enough for a full
+// lobby, round-robined when full.
+struct PlayerSnap {
+    std::atomic<void*> data{nullptr};
+    std::atomic<uint32_t> player{0};
+};
+constexpr int kPlayerSnapCap = 32;
+PlayerSnap g_PlayerSnaps[kPlayerSnapCap];
+std::atomic<int> g_SnapCursor{0};
 
 template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
     void* original = state.original.load(std::memory_order_acquire);
@@ -193,579 +158,8 @@ template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const
     return reinterpret_cast<Original>(original)(instance, method);
 }
 
-// TankHealth._isPlayerTank instance field (dump.cs:34947, offset 0x44).
-// Field offset, not an RVA - verified from the TankHealth class body.
-constexpr std::uintptr_t kTankHealthIsPlayerTankOffset = 0x44;
-
-// Gate a TankHealth instance to the local player's tank.
-bool IsPlayerHealth(void* instance) {
-    if (!instance) return false;
-    std::uint8_t flag = 0;
-    std::memcpy(&flag, static_cast<unsigned char*>(instance) + kTankHealthIsPlayerTankOffset, 1);
-    return flag != 0;
-}
-
-// Gate a Tank instance through the captured get_IsPlayerTank trampoline.
-bool CallIsPlayerTank(void* instance) {
-    if (!instance) return false;
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(g_PlayerTankProbe.original.load(std::memory_order_acquire));
-    if (!original) return false;
-    return original(instance, nullptr);
-}
-
-// --- Battle cheat support: live TankHealth capture -------------------------
-// The HP/ApplyHit hooks observe TankHealth objects the game is touching
-// right now, so those pointers are safe to remember. Each slot keeps the
-// il2cpp klass seen at capture time: if the address is later reused by a
-// different class the klass re-check rejects it before any write.
-double GetMonotonicTimeSeconds(); // defined below the UI block
-void RunBattleActions(); // drains queued battle actions on the game thread
-
-constexpr int kHealthCaptureCap = 16;
-struct HealthCapture {
-    std::atomic<void*> ptr{nullptr};
-    std::atomic<void*> klass{nullptr};
-    std::atomic<long long> tickMs{0};
-};
-HealthCapture g_HealthCaptures[kHealthCaptureCap];
-
-// TankHealth._healthPoints (dump.cs:34946, offset 0x40) and the Unity
-// object header: m_CachedPtr (dump.cs:716935, offset 0x10) is cleared on
-// destroy, which is how stale captures are rejected at use time.
-constexpr std::uintptr_t kTankHealthPointsOffset = 0x40;
-constexpr std::uintptr_t kUnityCachedPtrOffset = 0x10;
-
-void CaptureTankHealth(void* instance) {
-    if (!instance) return;
-    void* klass = nullptr;
-    std::memcpy(&klass, instance, sizeof(void*));
-    if (!klass) return;
-    const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
-    for (int i = 0; i < kHealthCaptureCap; ++i) {
-        if (g_HealthCaptures[i].ptr.load(std::memory_order_relaxed) == instance) {
-            g_HealthCaptures[i].klass.store(klass, std::memory_order_relaxed);
-            g_HealthCaptures[i].tickMs.store(nowMs, std::memory_order_relaxed);
-            return;
-        }
-    }
-    int slot = -1;
-    int oldest = 0;
-    for (int i = 0; i < kHealthCaptureCap; ++i) {
-        void* p = g_HealthCaptures[i].ptr.load(std::memory_order_relaxed);
-        if (!p) { slot = i; break; }
-        if (g_HealthCaptures[i].tickMs.load(std::memory_order_relaxed) <
-            g_HealthCaptures[oldest].tickMs.load(std::memory_order_relaxed))
-            oldest = i;
-    }
-    if (slot < 0) slot = oldest;
-    g_HealthCaptures[slot].ptr.store(nullptr, std::memory_order_relaxed);
-    g_HealthCaptures[slot].klass.store(klass, std::memory_order_relaxed);
-    g_HealthCaptures[slot].tickMs.store(nowMs, std::memory_order_relaxed);
-    g_HealthCaptures[slot].ptr.store(instance, std::memory_order_release);
-}
-
-// A fresh capture inside the last 15s means a match is live right now.
-bool HasFreshHealthCapture() {
-    const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
-    for (int i = 0; i < kHealthCaptureCap; ++i) {
-        if (g_HealthCaptures[i].ptr.load(std::memory_order_relaxed) &&
-            nowMs - g_HealthCaptures[i].tickMs.load(std::memory_order_relaxed) <= 15000)
-            return true;
-    }
-    return false;
-}
-
-// --- Mobility sync: TankEngine field writes from the player-gate hooks ----
-// Infinite Fuel / Move Speed rewrite engine fields on every player-tank
-// observation (same backing-field pattern as the auto-aim sync, so tiny
-// inlined getters cannot defeat them) and restore on disable.
-constexpr std::uintptr_t kTankEngineOffset = 0xA8;          // Tank._engine (dump.cs:9633)
-constexpr std::uintptr_t kEngineSpeedOffset = 0x28;         // speed (dump.cs:10342)
-constexpr std::uintptr_t kEngineDefaultSpeedOffset = 0x4C;  // _defaultSpeed (dump.cs:10358)
-constexpr std::uintptr_t kEngineReduceOffset = 0x3C;        // gasReducePerSecond (dump.cs:10352)
-constexpr std::uintptr_t kEngineNeedReduceOffset = 0xF7;    // IsNeedReduceFuel (dump.cs:10387)
-constexpr std::uintptr_t kEngineTankOffset = 0x60;          // TankEngine._tank (dump.cs:10361)
-
-struct EngineSyncState {
-    void* engine = nullptr;
-    float speed = 0.0f;
-    float dflt = 0.0f;
-    float reduce = 0.0f;
-    bool saved = false;
-    bool modified = false;
-};
-EngineSyncState g_EngineSync; // game-thread hooks only
-
-void SyncEngineFields(void* tank) {
-    if (!tank) return;
-    void* engine = nullptr;
-    std::memcpy(&engine, static_cast<unsigned char*>(tank) + kTankEngineOffset, sizeof(void*));
-    if (!engine) return;
-    unsigned char* e = static_cast<unsigned char*>(engine);
-    if (g_EngineSync.engine != engine) {
-        // Fresh engine (first sight or new match): pristine values, because
-        // this sync only ever writes the player's own engine.
-        g_EngineSync.engine = engine;
-        std::memcpy(&g_EngineSync.speed, e + kEngineSpeedOffset, sizeof(float));
-        std::memcpy(&g_EngineSync.dflt, e + kEngineDefaultSpeedOffset, sizeof(float));
-        std::memcpy(&g_EngineSync.reduce, e + kEngineReduceOffset, sizeof(float));
-        g_EngineSync.saved = true;
-        g_EngineSync.modified = false;
-    }
-    if (!g_EngineSync.saved) return;
-    const bool fuelOn = g_InfiniteFuel.enabled.load(std::memory_order_relaxed);
-    const bool speedOn = g_MoveSpeed.enabled.load(std::memory_order_relaxed);
-    if (!fuelOn && !speedOn) {
-        if (g_EngineSync.modified) {
-            std::memcpy(e + kEngineSpeedOffset, &g_EngineSync.speed, sizeof(float));
-            std::memcpy(e + kEngineDefaultSpeedOffset, &g_EngineSync.dflt, sizeof(float));
-            std::memcpy(e + kEngineReduceOffset, &g_EngineSync.reduce, sizeof(float));
-            g_EngineSync.modified = false;
-        }
-        return;
-    }
-    if (fuelOn) {
-        // Rate 0 stops consumption; IsNeedReduceFuel is game-managed and
-        // re-asserted every tick while enabled (no restore needed).
-        const float zero = 0.0f;
-        std::memcpy(e + kEngineReduceOffset, &zero, sizeof(float));
-        e[kEngineNeedReduceOffset] = 0;
-    } else {
-        std::memcpy(e + kEngineReduceOffset, &g_EngineSync.reduce, sizeof(float));
-    }
-    if (speedOn) {
-        const float mult = g_MoveSpeed.value.load(std::memory_order_relaxed);
-        const float sp = g_EngineSync.speed * mult;
-        const float df = g_EngineSync.dflt * mult;
-        std::memcpy(e + kEngineSpeedOffset, &sp, sizeof(float));
-        std::memcpy(e + kEngineDefaultSpeedOffset, &df, sizeof(float));
-    } else {
-        std::memcpy(e + kEngineSpeedOffset, &g_EngineSync.speed, sizeof(float));
-        std::memcpy(e + kEngineDefaultSpeedOffset, &g_EngineSync.dflt, sizeof(float));
-    }
-    g_EngineSync.modified = true;
-}
-
-// Getter belt for Move Speed: dump.cs:10442 TankEngine.get_Speed (gap 8 ->
-// hook). Gates through TankEngine._tank so only the player's tank speeds up;
-// the field sync above covers inlined readers.
-float HookEngineSpeed(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MoveSpeedGet));
-    if (!original) return 0.0f;
-    float speed = original(instance, method);
-    if (g_MoveSpeed.enabled.load(std::memory_order_relaxed)) {
-        void* tank = nullptr;
-        std::memcpy(&tank, static_cast<unsigned char*>(instance) + kEngineTankOffset,
-                    sizeof(void*));
-        if (tank && CallIsPlayerTank(tank))
-            speed *= g_MoveSpeed.value.load(std::memory_order_relaxed);
-    }
-    return speed;
-}
-
-// Tank.<IsCheatAutoAimEnabled>k__BackingField (dump.cs:9691, instance offset
-// 0x212) - field offset, not an RVA. il2cpp may inline the tiny property
-// getter into the aiming code, which silently defeats a hook on the getter
-// alone, so the toggle also writes the backing field while the game is
-// actively using a live player Tank (only called from Tank hooks below,
-// never on a stale pointer).
-constexpr std::uintptr_t kTankCheatAutoAimOffset = 0x212;
-std::atomic<bool> g_AutoAimFieldWritten{false};
-
-void SyncAutoAimField(void* tank) {
-    if (!tank) return;
-    unsigned char* p = static_cast<unsigned char*>(tank) + kTankCheatAutoAimOffset;
-    if (g_AutoAim.enabled.load(std::memory_order_relaxed)) {
-        *p = 1;
-        g_AutoAimFieldWritten.store(true, std::memory_order_relaxed);
-    } else if (g_AutoAimFieldWritten.exchange(false, std::memory_order_relaxed)) {
-        *p = 0;
-    }
-}
-
-// Tank.<DamageMultiplier>k__BackingField (dump.cs:9681, instance offset
-// 0x204) - same inlining hazard as auto-aim: some damage paths call the
-// getter, others read the field directly. While enabled the field holds
-// base x slider (base captured on first touch); on disable the captured
-// base is restored. The getter hook returns the same absolute product so
-// the two paths can never multiply twice.
-constexpr std::uintptr_t kTankDamageMultOffset = 0x204;
-std::atomic<void*> g_DamageSyncTank{nullptr};
-std::atomic<float> g_DamageSyncBase{1.0f};
-std::atomic<bool> g_DamageFieldWritten{false};
-
-void SyncDamageField(void* tank) {
-    if (!tank) return;
-    float* p = reinterpret_cast<float*>(static_cast<unsigned char*>(tank) +
-                                        kTankDamageMultOffset);
-    if (g_DamageMult.enabled.load(std::memory_order_relaxed)) {
-        if (g_DamageSyncTank.load(std::memory_order_relaxed) != tank) {
-            g_DamageSyncBase.store(*p, std::memory_order_relaxed);
-            g_DamageSyncTank.store(tank, std::memory_order_relaxed);
-        }
-        *p = g_DamageSyncBase.load(std::memory_order_relaxed) *
-             g_DamageMult.value.load(std::memory_order_relaxed);
-        g_DamageFieldWritten.store(true, std::memory_order_relaxed);
-    } else if (g_DamageFieldWritten.exchange(false, std::memory_order_relaxed)) {
-        if (g_DamageSyncTank.load(std::memory_order_relaxed) == tank)
-            *p = g_DamageSyncBase.load(std::memory_order_relaxed);
-        g_DamageSyncTank.store(nullptr, std::memory_order_relaxed);
-    }
-}
-
-// Player HP: TankHealth.get_HealthPoints (dump.cs:34971, gap 36 -> hook).
-int HookTankHealthHP(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHP));
-    if (!original) return 0;
-    if (instance) CaptureTankHealth(instance);
-    RunBattleActions();
-    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
-        return g_TankHP.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Player HP: Tank.get_HealthPoints (dump.cs:9866, gap 24 -> hook).
-int HookTankHP(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHPTankShadow));
-    if (!original) return 0;
-    bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) {
-        SyncAutoAimField(instance);
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-    }
-    if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
-        return g_TankHP.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Player max HP: TankHealth.get_MaxHealthPoints (dump.cs:34989, gap 8 -> hook).
-int HookTankHealthMaxHP(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPShadow));
-    if (!original) return 0;
-    if (instance) CaptureTankHealth(instance);
-    if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
-        return g_TankHP.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Player max HP: Tank.get_MaxHealthPoints (dump.cs:9863, gap 24 -> hook).
-int HookTankMaxHP(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPTankShadow));
-    if (!original) return 0;
-    bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) {
-        SyncAutoAimField(instance);
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-    }
-    if (isPlayer && g_TankHP.enabled.load(std::memory_order_relaxed))
-        return g_TankHP.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// No Damage: TankHealth.ApplyHit (dump.cs:35005, gap 320 -> hook; damage
-// intake is zeroed only for the local player's tank).
-int HookApplyHit(void* instance, int damage, void* damageInfo, const void* method) {
-    using Original = int (*)(void*, int, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ApplyHit));
-    if (!original) return 0;
-    if (instance) CaptureTankHealth(instance);
-    if (instance && g_ApplyHit.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
-        damage = 0;
-    return original(instance, damage, damageInfo, method);
-}
-
-// Damage: Tank.get_DamageMultiplier (dump.cs:9801, gap 8 -> hook).
-float HookTankDamage(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_DamageMult));
-    if (!original) return 0.0f;
-    if (instance && CallIsPlayerTank(instance)) {
-        // Apply or restore the backing field first so getter callers and
-        // inlined field readers observe the same absolute value (base x
-        // slider) - never original() x slider, which would compound.
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-        if (g_DamageMult.enabled.load(std::memory_order_relaxed))
-            return g_DamageSyncBase.load(std::memory_order_relaxed) *
-                   g_DamageMult.value.load(std::memory_order_relaxed);
-    }
-    return original(instance, method);
-}
-
-// Enemy damage: LevelManager.get_EnemyDamageMultiplier (dump.cs:5975,
-// gap 24 -> hook; manager-wide, no per-instance gate needed).
-float HookEnemyDamage(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_EnemyDamage));
-    if (!original) return 0.0f;
-    if (instance && g_EnemyDamage.enabled.load(std::memory_order_relaxed))
-        return original(instance, method) * g_EnemyDamage.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Auto Aim: Tank.get_IsCheatAutoAimEnabled (dump.cs:9976, gap 8 -> hook).
-// The getter hook covers direct calls; SyncAutoAimField covers inlined reads
-// of the backing field (dump.cs:9691 offset 0x212).
-bool HookAutoAim(void* instance, const void* method) {
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoAim));
-    if (!original) return false;
-    bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) {
-        SyncAutoAimField(instance);
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-    }
-    if (isPlayer && g_AutoAim.enabled.load(std::memory_order_relaxed))
-        return true;
-    return original(instance, method);
-}
-
-// Ready Shot: Tank.get_IsReadyForShot (dump.cs:9929, gap 8 -> hook).
-bool HookReadyShot(void* instance, const void* method) {
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ReadyShot));
-    if (!original) return false;
-    bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) {
-        SyncAutoAimField(instance);
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-    }
-    if (isPlayer && g_ReadyShot.enabled.load(std::memory_order_relaxed))
-        return true;
-    return original(instance, method);
-}
-
-// No Cooldown: WeaponMatchRules.get_CooldownTurns (dump.cs:77369, gap 8 ->
-// hook; returns int - 0 turns of cooldown). WeaponMatchRules is a struct;
-// `this` is a struct pointer that is never dereferenced here.
-int HookCooldownTurns(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CooldownTurns));
-    if (!original) return 0;
-    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
-        return 0;
-    return original(instance, method);
-}
-
-// No Cooldown shadow: WeaponMatchRules.get_StartCooldownTurns (dump.cs:77366).
-int HookCooldownStart(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CooldownStart));
-    if (!original) return 0;
-    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
-        return 0;
-    return original(instance, method);
-}
-
-// No Cooldown shadow: ProgressiveWeaponLoadoutSlotState.get_RemainingCooldownTurns
-// (dump.cs:68174).
-int HookRemainingCooldown(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_RemainingCooldown));
-    if (!original) return 0;
-    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
-        return 0;
-    return original(instance, method);
-}
-
-// No Cooldown shadow: ProgressiveWeaponLoadoutSlotState.get_IsCooldownFinished
-// (dump.cs:68181).
-bool HookCooldownFinished(void* instance, const void* method) {
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CooldownFinished));
-    if (!original) return false;
-    if (instance && g_CooldownTurns.enabled.load(std::memory_order_relaxed))
-        return true;
-    return original(instance, method);
-}
-
-// Shots: LegacyWeaponLoadoutSlotState.get_AvailableShotsCount (dump.cs:68672,
-// gap 8 -> hook).
-int HookShots(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_Shots));
-    if (!original) return 0;
-    if (instance && g_Shots.enabled.load(std::memory_order_relaxed))
-        return g_Shots.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Shot Speed: Tank.get_WeaponMaxSpeed (dump.cs:9808, gap 60 -> hook).
-float HookShotSpeed(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ShotSpeed));
-    if (!original) return 0.0f;
-    bool isPlayer = instance && CallIsPlayerTank(instance);
-    if (isPlayer) {
-        SyncAutoAimField(instance);
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-    }
-    if (isPlayer && g_ShotSpeed.enabled.load(std::memory_order_relaxed))
-        return original(instance, method) * g_ShotSpeed.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Turn Time: ArenaLevelTimer.get_RemainingTurnTime (dump.cs:67561, gap 28).
-float HookTurnRemaining(void* instance, const void* method) {
-    return CallValueHook(g_TurnRemaining, instance, method);
-}
-
-// Turn Time shadow: LevelTimer.get_CurrentTimerTime (dump.cs:67661).
-float HookCurrentTimer(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CurrentTimer));
-    if (!original) return 0.0f;
-    if (instance && g_TurnRemaining.enabled.load(std::memory_order_relaxed))
-        return g_TurnRemaining.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Turn Time shadow: CommonLevelSettings.get_TimerDuration (dump.cs:74229).
-float HookTimerDuration(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TimerDuration));
-    if (!original) return 0.0f;
-    if (instance && g_TurnRemaining.enabled.load(std::memory_order_relaxed))
-        return g_TurnRemaining.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// No Wind: LevelWeatherManager.get_WindVelocity (dump.cs:65295, gap 48).
-float HookWindWeather(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_NoWind));
-    if (!original) return 0.0f;
-    if (instance && g_NoWind.enabled.load(std::memory_order_relaxed))
-        return 0.0f;
-    return original(instance, method);
-}
-
-// No Wind shadow: MovementsPhysics.get_WindVelocity (dump.cs:12239).
-float HookWindPhysics(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WindPhysics));
-    if (!original) return 0.0f;
-    if (instance && g_NoWind.enabled.load(std::memory_order_relaxed))
-        return 0.0f;
-    return original(instance, method);
-}
-
-// No Wind shadow: LevelContext.get_WindVelocity (dump.cs:74484).
-float HookWindContext(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WindContext));
-    if (!original) return 0.0f;
-    if (instance && g_NoWind.enabled.load(std::memory_order_relaxed))
-        return 0.0f;
-    return original(instance, method);
-}
-
-// Bot Accuracy: AccuracyDynamicDifficultyService.get_CurrentBotAccuracy
-// (dump.cs:71104, gap 20 -> hook).
-float HookBotAccuracy(void* instance, const void* method) {
-    return CallValueHook(g_BotAccuracySvc, instance, method);
-}
-
-// Bot Accuracy shadow: DynamicDifficultyData.get_CurrentBotAccuracy
-// (dump.cs:71893; struct instance pointer, never dereferenced).
-float HookBotAccuracyData(void* instance, const void* method) {
-    using Original = float (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_BotAccuracyData));
-    if (!original) return 0.0f;
-    if (instance && g_BotAccuracySvc.enabled.load(std::memory_order_relaxed))
-        return g_BotAccuracySvc.value.load(std::memory_order_relaxed);
-    return original(instance, method);
-}
-
-// Set Coins: CoinsWallet.Get (dump.cs:42802, gap 120). When a target balance
-// is queued, write the delta through the direct ChangeCurrency pointer and
-// re-read the real balance. thread_local guard prevents recursion if the
-// setter reads the getter back.
-int HookWalletCoinsGet(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WalletCoinsHook));
-    if (!original) return 0;
-    RunBattleActions(); // game thread in menus: drains unlock/cards queue
-    if (instance && g_CoinsChange && !g_ApplyingCoins) {
-        int target = g_QueuedCoins.exchange(-1, std::memory_order_acq_rel);
-        if (target >= 0) {
-            int current = original(instance, method);
-            int delta = target - current;
-            if (delta != 0) {
-                g_ApplyingCoins = true;
-                g_CoinsChange(instance, delta, nullptr);
-                g_ApplyingCoins = false;
-                return original(instance, method);
-            }
-            return current;
-        }
-    }
-    return original(instance, method);
-}
-
-// Set Gems: GemsWallet.Get (dump.cs:42856, gap 120) - same queue pattern.
-int HookWalletGemsGet(void* instance, const void* method) {
-    using Original = int (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_WalletGemsHook));
-    if (!original) return 0;
-    if (instance && g_GemsChange && !g_ApplyingGems) {
-        int target = g_QueuedGems.exchange(-1, std::memory_order_acq_rel);
-        if (target >= 0) {
-            int current = original(instance, method);
-            int delta = target - current;
-            if (delta != 0) {
-                g_ApplyingGems = true;
-                g_GemsChange(instance, delta, nullptr);
-                g_ApplyingGems = false;
-                return original(instance, method);
-            }
-            return current;
-        }
-    }
-    return original(instance, method);
-}
-
-// XP Boost: UserProgressionService.ChangeExperience (dump.cs:116197,
-// gap 728 -> hook). Positive deltas are multiplied; penalties pass through.
-void HookChangeExperience(void* instance, int delta, const void* method) {
-    using Original = void (*)(void*, int, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_XpBoost));
-    if (!original) return;
-    if (instance && delta > 0 && g_XpBoost.enabled.load(std::memory_order_relaxed)) {
-        int multiplier = std::min(1000, std::max(1, g_XpBoost.value.load(std::memory_order_relaxed)));
-        delta = delta > INT_MAX / multiplier ? INT_MAX : delta * multiplier;
-    }
-    original(instance, delta, method);
-}
-
-// Player gate capture: Tank.get_IsPlayerTank (dump.cs:9938, gap 124). Pure
-// passthrough - only its trampoline is consumed by the Tank hooks above.
-bool HookIsPlayerTankProbe(void* instance, const void* method) {
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_PlayerTankProbe));
-    if (!original) return false;
-    bool isPlayer = original(instance, method);
-    // The game is querying this exact instance right now, so it is safe to
-    // keep the auto-aim backing field in sync here (live object only).
-    if (isPlayer) {
-        SyncAutoAimField(instance);
-        SyncDamageField(instance);
-        SyncEngineFields(instance);
-    }
-    RunBattleActions();
-    return isPlayer;
-}
+// Game-specific detours moved to the Stumble Guys game layer below,
+// after IsExecutableTarget and the install helpers.
 
 // Do not read an RVA outside a readable executable libil2cpp mapping. This is
 // not a build-identity check: offsets still require the exact matching game.
@@ -787,12 +181,6 @@ bool IsExecutableTarget(uintptr_t address, size_t size) {
     }
     fclose(maps);
     return found;
-}
-
-MemoryPatch MakePatch(uintptr_t rva, const char* hex) {
-    uintptr_t address = getAbsoluteAddress("libil2cpp.so", rva);
-    if (!IsExecutableTarget(address, 8)) return MemoryPatch();
-    return MemoryPatch::createWithHex(address, hex);
 }
 
 template <typename T> bool TryInstallValueHook(ValueHook<T>& state, uintptr_t rva, void* callback) {
@@ -820,243 +208,381 @@ template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, 
     });
 }
 
-// --- Battle cheats: instant win + enemy kill --------------------------------
-// The game ships its own debug CheatProvider; DebugTool holds it at offset
-// 0x30 (dump.cs:1109781). The three capture hooks below are pure
-// passthroughs: whenever the game pumps the debug tool, the live DebugTool
-// `this` pointer is read and the injected CheatProvider is kept for the
-// Instant Win button (dump.cs:120075 CheatProvider.WinLevel).
-constexpr std::uintptr_t kDebugToolCheatProviderOffset = 0x30;
-std::atomic<void*> g_CheatProvider{nullptr};
+// --- Stumble Guys game layer ------------------------------------------------
+// Captures, detours and one-shot actions. All game code runs on the Unity
+// game thread; the ImGui render thread only flips atomics (queue pattern).
+void RunQueuedActions(); // defined at the end of this section
+void TryCaptureLocal();  // defined in the capture section
 
-ValueHook<bool> g_DebugToolEnableTouch(false); // capture, never enabled
-ValueHook<bool> g_DebugToolInitCheat(false);   // capture, never enabled
-ValueHook<bool> g_DebugToolSeqDone(false);     // capture, never enabled
+// --- Mobility sync: FallGirl field writes from the movement tick -----------
+// FallGirl component offsets (class dump.cs:294252): MaxSpeed FP8 at 0x118
+// (dump.cs:294305), Invincible QBoolean4 at 0x5C (dump.cs:294286),
+// StunEffectActive 0x90 / Stunned 0x94 (dump.cs:294328 / dump.cs:294334),
+// StunEffectTimer FP8 0x158 / StunTimer FP8 0x160 (dump.cs:294330 / dump.cs:294333).
+// MovementFilter (dump.cs:333316): FallGirl* fg at 0x20 (dump.cs:333323).
+constexpr std::uintptr_t kFallGirlMaxSpeedOffset = 0x118;
+constexpr std::uintptr_t kFallGirlInvincibleOffset = 0x5C;
+constexpr std::uintptr_t kFallGirlStunEffectActiveOffset = 0x90;
+constexpr std::uintptr_t kFallGirlStunnedOffset = 0x94;
+constexpr std::uintptr_t kFallGirlStunEffectTimerOffset = 0x158;
+constexpr std::uintptr_t kFallGirlStunTimerOffset = 0x160;
+constexpr std::uintptr_t kFilterFallGirlOffset = 0x20;
 
-void CaptureCheatProvider(void* debugTool) {
-    if (!debugTool) return;
-    void* cp = nullptr;
-    std::memcpy(&cp, static_cast<unsigned char*>(debugTool) + kDebugToolCheatProviderOffset,
-                sizeof(void*));
-    if (cp) g_CheatProvider.store(cp, std::memory_order_release);
+// Pristine values are saved on first sight per FallGirl instance and only
+// restored for fields this mod actually rewrote (dirty flags) - a value the
+// game itself changed while the toggle was off is never clobbered.
+struct FallGirlSyncState {
+    void* fg = nullptr;
+    long long maxSpeedRaw = 0;
+    int invincible = 0;
+    int stunEffectActive = 0;
+    int stunned = 0;
+    long long stunEffectTimerRaw = 0;
+    long long stunTimerRaw = 0;
+    bool saved = false;
+    bool speedDirty = false;
+    bool stunDirty = false;
+    bool godDirty = false;
+};
+FallGirlSyncState g_FallGirlSync; // game thread only
+
+static long long ReadI64(const unsigned char* base, std::uintptr_t off) {
+    long long v = 0;
+    std::memcpy(&v, base + off, sizeof(v));
+    return v;
+}
+static void WriteI64(unsigned char* base, std::uintptr_t off, long long v) {
+    std::memcpy(base + off, &v, sizeof(v));
+}
+static int ReadI32(const unsigned char* base, std::uintptr_t off) {
+    int v = 0;
+    std::memcpy(&v, base + off, sizeof(v));
+    return v;
+}
+static void WriteI32(unsigned char* base, std::uintptr_t off, int v) {
+    std::memcpy(base + off, &v, sizeof(v));
 }
 
-void DebugToolPassthrough(ValueHook<bool>& state, void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(state.original.load(std::memory_order_acquire));
-    if (original) original(instance, method);
-    CaptureCheatProvider(instance);
-}
-
-void HookDebugToolEnableTouch(void* instance, const void* method) {
-    DebugToolPassthrough(g_DebugToolEnableTouch, instance, method);
-}
-void HookDebugToolInitCheat(void* instance, const void* method) {
-    DebugToolPassthrough(g_DebugToolInitCheat, instance, method);
-}
-void HookDebugToolSeqDone(void* instance, const void* method) {
-    DebugToolPassthrough(g_DebugToolSeqDone, instance, method);
-}
-
-// --- Battle action queue ----------------------------------------------------
-// Button presses run on the GL render thread and must NOT call game code:
-// set_HealthPoints fires OnHealthChanged into Unity UI (crash off the game
-// thread - the original Kill Enemies bug) and WinLevel mutates game state.
-// Presses only set pending flags; RunBattleActions() drains them from the
-// TankHealth/Tank hooks, which run on the Unity game thread.
-std::atomic<int> g_KillPending{0};
-std::atomic<int> g_WinPending{0};
-std::atomic<int> g_KillDoneCount{-1}; // -1 idle, >=0 enemies killed, -2 failed
-std::atomic<int> g_WinFired{0};       // 0 idle, 1 WinLevel invoked
-
-// Extra CheatProvider capture paths: the DebugTool trio above can all run
-// before our hooks finish installing at boot, which left the Instant Win
-// button permanently disabled (the reported bug).
-// - dump.cs:120142 CheatProvider.OnGameStateChanged: `this` IS the provider;
-//   fires on every game state transition (menu <-> match) after boot.
-// - dump.cs:120071 CheatProvider..ctor: `this` is the fresh provider;
-//   Zenject injects its services right after construction.
-// - dump.cs:1109869 DebugTool.OnButtonClicked: backup through the
-//   _cheatProvider field (offset 0x30) on a debug corner-tap.
-ValueHook<bool> g_CheatOnState(false);    // capture, never enabled
-ValueHook<bool> g_CheatCtor(false);       // capture, never enabled
-ValueHook<bool> g_DebugToolCorner(false); // capture, never enabled
-
-void HookCheatOnGameState(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_CheatOnState.original.load(std::memory_order_acquire));
-    if (original) original(instance, method);
-    if (instance) g_CheatProvider.store(instance, std::memory_order_release);
-    RunBattleActions(); // game thread on menu<->match transitions
-}
-
-void HookCheatCtor(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_CheatCtor.original.load(std::memory_order_acquire));
-    if (original) original(instance, method);
-    if (instance) g_CheatProvider.store(instance, std::memory_order_release);
-}
-
-void HookDebugToolCorner(void* instance, const void* method) {
-    DebugToolPassthrough(g_DebugToolCorner, instance, method);
-}
-
-// Kill every freshly captured enemy tank: call the real setter so death
-// events fire, then force the backing field if the setter early-returned.
-// dump.cs:34974 TankHealth.set_HealthPoints (gap 8 -> direct call).
-int KillEnemiesImpl() {
-    const uintptr_t setter = getAbsoluteAddress("libil2cpp.so", 0x50F5360);
-    if (!IsExecutableTarget(setter, 8)) return -1;
-    using SetHealth = void (*)(void*, int);
-    const auto setHealth = reinterpret_cast<SetHealth>(setter);
-    const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
-    int killed = 0;
-    for (int i = 0; i < kHealthCaptureCap; ++i) {
-        void* ptr = g_HealthCaptures[i].ptr.load(std::memory_order_acquire);
-        if (!ptr) continue;
-        if (nowMs - g_HealthCaptures[i].tickMs.load(std::memory_order_relaxed) > 15000)
-            continue;
-        void* klass = nullptr;
-        std::memcpy(&klass, ptr, sizeof(void*));
-        if (klass != g_HealthCaptures[i].klass.load(std::memory_order_relaxed)) continue;
-        void* cached = nullptr;
-        std::memcpy(&cached, static_cast<unsigned char*>(ptr) + kUnityCachedPtrOffset,
-                    sizeof(void*));
-        if (!cached) continue; // Unity destroyed the object
-        if (IsPlayerHealth(ptr)) continue;
-        int hp = 0;
-        std::memcpy(&hp, static_cast<unsigned char*>(ptr) + kTankHealthPointsOffset,
-                    sizeof(int));
-        if (hp <= 0) continue;
-        setHealth(ptr, 0);
-        std::memcpy(&hp, static_cast<unsigned char*>(ptr) + kTankHealthPointsOffset,
-                    sizeof(int));
-        if (hp > 0) {
-            hp = 0;
-            std::memcpy(static_cast<unsigned char*>(ptr) + kTankHealthPointsOffset, &hp,
-                        sizeof(int));
+void SyncFallGirlFields(void* fg) {
+    if (!fg) return;
+    unsigned char* p = static_cast<unsigned char*>(fg);
+    if (g_FallGirlSync.fg != fg) {
+        g_FallGirlSync = FallGirlSyncState{};
+        g_FallGirlSync.fg = fg;
+    }
+    if (!g_FallGirlSync.saved) {
+        g_FallGirlSync.maxSpeedRaw = ReadI64(p, kFallGirlMaxSpeedOffset);
+        g_FallGirlSync.invincible = ReadI32(p, kFallGirlInvincibleOffset);
+        g_FallGirlSync.stunEffectActive = ReadI32(p, kFallGirlStunEffectActiveOffset);
+        g_FallGirlSync.stunned = ReadI32(p, kFallGirlStunnedOffset);
+        g_FallGirlSync.stunEffectTimerRaw = ReadI64(p, kFallGirlStunEffectTimerOffset);
+        g_FallGirlSync.stunTimerRaw = ReadI64(p, kFallGirlStunTimerOffset);
+        g_FallGirlSync.saved = true;
+    }
+    // Move Speed: raise the movement cap (pristine x slider) while enabled.
+    if (g_MoveSpeed.enabled.load(std::memory_order_relaxed)) {
+        const double mult = g_MoveSpeed.value.load(std::memory_order_relaxed);
+        const long long target =
+            (long long)((double)g_FallGirlSync.maxSpeedRaw * mult);
+        if (ReadI64(p, kFallGirlMaxSpeedOffset) != target) {
+            WriteI64(p, kFallGirlMaxSpeedOffset, target);
+            g_FallGirlSync.speedDirty = true;
         }
-        ++killed;
+    } else if (g_FallGirlSync.speedDirty) {
+        WriteI64(p, kFallGirlMaxSpeedOffset, g_FallGirlSync.maxSpeedRaw);
+        g_FallGirlSync.speedDirty = false;
     }
-    return killed;
+    // No Stun: keep stun state clear while enabled; restore pristine once on
+    // disable - the game manages stun again from there.
+    if (g_NoStun.enabled.load(std::memory_order_relaxed)) {
+        if (ReadI32(p, kFallGirlStunnedOffset) != 0)
+            WriteI32(p, kFallGirlStunnedOffset, 0);
+        if (ReadI32(p, kFallGirlStunEffectActiveOffset) != 0)
+            WriteI32(p, kFallGirlStunEffectActiveOffset, 0);
+        if (ReadI64(p, kFallGirlStunTimerOffset) != 0)
+            WriteI64(p, kFallGirlStunTimerOffset, 0);
+        if (ReadI64(p, kFallGirlStunEffectTimerOffset) != 0)
+            WriteI64(p, kFallGirlStunEffectTimerOffset, 0);
+        g_FallGirlSync.stunDirty = true;
+    } else if (g_FallGirlSync.stunDirty) {
+        WriteI32(p, kFallGirlStunnedOffset, g_FallGirlSync.stunned);
+        WriteI32(p, kFallGirlStunEffectActiveOffset,
+                 g_FallGirlSync.stunEffectActive);
+        WriteI64(p, kFallGirlStunTimerOffset, g_FallGirlSync.stunTimerRaw);
+        WriteI64(p, kFallGirlStunEffectTimerOffset,
+                 g_FallGirlSync.stunEffectTimerRaw);
+        g_FallGirlSync.stunDirty = false;
+    }
+    // Godmode: Invincible = 1 (QBoolean 4-byte int) while enabled.
+    if (g_Godmode.enabled.load(std::memory_order_relaxed)) {
+        if (ReadI32(p, kFallGirlInvincibleOffset) != 1)
+            WriteI32(p, kFallGirlInvincibleOffset, 1);
+        g_FallGirlSync.godDirty = true;
+    } else if (g_FallGirlSync.godDirty) {
+        WriteI32(p, kFallGirlInvincibleOffset, g_FallGirlSync.invincible);
+        g_FallGirlSync.godDirty = false;
+    }
 }
 
-// Instant Win: call the game's own CheatProvider.WinLevel (dump.cs:120075).
-bool WinLevelImpl() {
-    void* cp = g_CheatProvider.load(std::memory_order_acquire);
-    if (!cp) return false;
-    const uintptr_t win = getAbsoluteAddress("libil2cpp.so", 0x53CA004);
-    if (!IsExecutableTarget(win, 16)) return false;
-    using WinFn = void (*)(void*);
-    reinterpret_cast<WinFn>(win)(cp);
+// MovementFilter gate: only the local player's FallGirl is touched. EntityRef
+// is 8 raw bytes at filter+0x0 (dump.cs:802698); FallGirl* at filter+0x20.
+void SyncLocalFallGirl(void* filter) {
+    if (!filter) return;
+    if (!g_LocalCaptured.load(std::memory_order_acquire)) {
+        TryCaptureLocal();
+        if (!g_LocalCaptured.load(std::memory_order_acquire)) return;
+    }
+    uint64_t entity = 0;
+    std::memcpy(&entity, filter, sizeof(uint64_t));
+    if (entity != g_LocalEntity.load(std::memory_order_acquire)) return;
+    void* fg = nullptr;
+    std::memcpy(&fg, static_cast<unsigned char*>(filter) + kFilterFallGirlOffset,
+                sizeof(void*));
+    if (fg) SyncFallGirlFields(fg);
+}
+
+// --- Runtime captures -------------------------------------------------------
+// GameManager._gameTargetManager (dump.cs:41643, instance offset 0x68) ->
+// GameTargetManager._localUsers (dump.cs:41810, offset 0x20, List<>).
+// List<T> layout: _items @0x10, _size @0x18; reference array data @+0x20.
+// LocalUserGameplay (dump.cs:203577): EntityRef @0x20, PlayerRef @0x30.
+void TryCaptureLocal() {
+    if (g_LocalCaptured.load(std::memory_order_acquire)) return;
+    void* gtm = g_GameTargetManager.load(std::memory_order_acquire);
+    if (!gtm) return;
+    void* list = nullptr;
+    std::memcpy(&list, static_cast<unsigned char*>(gtm) + 0x20, sizeof(void*));
+    if (!list) return;
+    int size = 0;
+    std::memcpy(&size, static_cast<unsigned char*>(list) + 0x18, sizeof(int));
+    if (size <= 0) return;
+    void* items = nullptr;
+    std::memcpy(&items, static_cast<unsigned char*>(list) + 0x10, sizeof(void*));
+    if (!items) return;
+    void* lug = nullptr;
+    std::memcpy(&lug, static_cast<unsigned char*>(items) + 0x20, sizeof(void*));
+    if (!lug) return;
+    uint64_t entity = 0;
+    uint32_t player = 0;
+    std::memcpy(&entity, static_cast<unsigned char*>(lug) + 0x20, sizeof(uint64_t));
+    std::memcpy(&player, static_cast<unsigned char*>(lug) + 0x30, sizeof(uint32_t));
+    g_LocalEntity.store(entity, std::memory_order_release);
+    g_LocalPlayer.store(player, std::memory_order_release);
+    g_LocalCaptured.store(true, std::memory_order_release);
+    // Link the matching player-data snapshot if it arrived first.
+    for (int i = 0; i < kPlayerSnapCap; ++i) {
+        if (g_PlayerSnaps[i].data.load(std::memory_order_acquire) &&
+            g_PlayerSnaps[i].player.load(std::memory_order_acquire) == player) {
+            g_LocalData.store(g_PlayerSnaps[i].data.load(std::memory_order_acquire),
+                              std::memory_order_release);
+            break;
+        }
+    }
+}
+
+// Upsert a FallGirlPlayerData snapshot (Player @0x20, GameState @0x1C -
+// dump.cs:294477 / dump.cs:294469). Local data is linked as soon as the
+// player is known.
+void CapturePlayerData(void* data) {
+    if (!data) return;
+    uint32_t player = 0;
+    std::memcpy(&player, static_cast<unsigned char*>(data) + 0x20, sizeof(uint32_t));
+    for (int i = 0; i < kPlayerSnapCap; ++i) {
+        if (g_PlayerSnaps[i].data.load(std::memory_order_acquire) == data) {
+            g_PlayerSnaps[i].player.store(player, std::memory_order_release);
+            return;
+        }
+    }
+    const int at = g_SnapCursor.fetch_add(1, std::memory_order_acq_rel) % kPlayerSnapCap;
+    g_PlayerSnaps[at].data.store(data, std::memory_order_release);
+    g_PlayerSnaps[at].player.store(player, std::memory_order_release);
+    int count = 0;
+    for (int i = 0; i < kPlayerSnapCap; ++i)
+        if (g_PlayerSnaps[i].data.load(std::memory_order_acquire)) ++count;
+    g_SnapCount.store(count, std::memory_order_release);
+    if (g_LocalCaptured.load(std::memory_order_acquire) &&
+        player == g_LocalPlayer.load(std::memory_order_acquire))
+        g_LocalData.store(data, std::memory_order_release);
+}
+
+// Level intro (GameplayState = 3, dump.cs:276928): drop last round's
+// captures and pristine values so nothing stale is reused.
+void ResetRoundCaptures() {
+    for (int i = 0; i < kPlayerSnapCap; ++i) {
+        g_PlayerSnaps[i].data.store(nullptr, std::memory_order_release);
+        g_PlayerSnaps[i].player.store(0, std::memory_order_release);
+    }
+    g_SnapCursor.store(0, std::memory_order_release);
+    g_SnapCount.store(0, std::memory_order_release);
+    g_LocalData.store(nullptr, std::memory_order_release);
+    g_Frame.store(nullptr, std::memory_order_release);
+    g_EliminateFired.store(-1, std::memory_order_release);
+    g_QualifyFired.store(0, std::memory_order_release);
+    g_FallGirlSync = FallGirlSyncState{}; // re-save pristine next round
+}
+
+// --- Detours ----------------------------------------------------------------
+// dump.cs:41670 GameManager.OnGameplayStateChanged (gap 156 -> hook).
+// Captures GameManager._gameTargetManager (dump.cs:41643, offset 0x68),
+// reads the new GameplayState from the event (dump.cs:306742, offset 0x40)
+// and drains the action queue on the game thread.
+void HookGameplayState(void* instance, void* eventObj, const void* method) {
+    using Original = void (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_StateProbe.original.load(std::memory_order_acquire));
+    if (original) original(instance, eventObj, method);
+    if (instance) {
+        void* gtm = nullptr;
+        std::memcpy(&gtm, static_cast<unsigned char*>(instance) + 0x68, sizeof(void*));
+        if (gtm) {
+            g_GameTargetManager.store(gtm, std::memory_order_release);
+            TryCaptureLocal();
+        }
+    }
+    if (eventObj) {
+        unsigned char state = 0;
+        std::memcpy(&state, static_cast<unsigned char*>(eventObj) + 0x40,
+                    sizeof(unsigned char));
+        g_GameplayState.store(state, std::memory_order_release);
+        if (state == 3) ResetRoundCaptures(); // Level Intro -> fresh round
+    }
+    RunQueuedActions();
+}
+
+// dump.cs:333352 MovementSystem.Update (gap 752 -> hook). Syncs the local
+// FallGirl fields before and after the simulation step and drains the queue.
+void HookMovementUpdate(void* frame, void* filter, const void* method) {
+    using Original = void (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_MovementProbe.original.load(std::memory_order_acquire));
+    if (frame) g_Frame.store(frame, std::memory_order_release);
+    SyncLocalFallGirl(filter);
+    if (original) original(frame, filter, method);
+    SyncLocalFallGirl(filter); // re-assert after the sim wrote its fields
+    RunQueuedActions();
+}
+
+// dump.cs:294499 FallGirlPlayerData.SetGameState (gap 80 -> hook).
+void HookSetGameState(void* instance, int gameState, void* frame,
+                      const void* method) {
+    using Original = void (*)(void*, int, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_SetStateProbe.original.load(std::memory_order_acquire));
+    if (frame) g_Frame.store(frame, std::memory_order_release);
+    if (original) original(instance, gameState, frame, method);
+    CapturePlayerData(instance);
+    RunQueuedActions();
+}
+
+// dump.cs:294502 FallGirlPlayerData.IsPlaying (gap 16 -> hook): cheap
+// per-player capture while systems poll player states.
+bool HookIsPlaying(void* instance, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_IsPlayingProbe.original.load(std::memory_order_acquire));
+    const bool playing = original ? original(instance, method) : false;
+    CapturePlayerData(instance);
+    return playing;
+}
+
+// dump.cs:333403 MovementSystem.ShouldUseAiMovement (gap 24 -> hook): second
+// capture path for player-data snapshots during movement ticks.
+bool HookShouldUseAiMovement(void* data, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_AiMoveProbe.original.load(std::memory_order_acquire));
+    const bool ai = original ? original(data, method) : false;
+    CapturePlayerData(data);
+    return ai;
+}
+
+// --- One-shot round actions -------------------------------------------------
+// Eliminate every captured opponent through the game's own
+// GameTargetManager.EliminatePlayer (dump.cs:41910). PlayerRef is a 4-byte
+// struct passed by value (dump.cs:808090 SIZE = 4).
+int EliminateOpponentsImpl() {
+    void* gtm = g_GameTargetManager.load(std::memory_order_acquire);
+    if (!gtm) return -1;
+    if (!g_LocalCaptured.load(std::memory_order_acquire)) return -1;
+    const uintptr_t target = getAbsoluteAddress("libil2cpp.so", 0x3133B34);
+    if (!IsExecutableTarget(target, 16)) return -1;
+    using Fn = void (*)(void*, int);
+    const auto eliminate = reinterpret_cast<Fn>(target);
+    const uint32_t local = g_LocalPlayer.load(std::memory_order_acquire);
+    int eliminated = 0;
+    for (int i = 0; i < kPlayerSnapCap; ++i) {
+        void* data = g_PlayerSnaps[i].data.load(std::memory_order_acquire);
+        if (!data) continue;
+        const uint32_t player = g_PlayerSnaps[i].player.load(std::memory_order_acquire);
+        if (player == local) continue;
+        eliminate(gtm, static_cast<int>(player));
+        ++eliminated;
+    }
+    return eliminated;
+}
+
+// Instant Qualify: set the local player's state to Winner through
+// FallGirlPlayerData.SetGameState (dump.cs:294499; PlayerGameState.Winner = 1
+// at dump.cs:277576). Best effort - the server may reconcile the result.
+bool InstantQualifyImpl() {
+    void* data = g_LocalData.load(std::memory_order_acquire);
+    void* frame = g_Frame.load(std::memory_order_acquire);
+    if (!data || !frame) return false;
+    const uintptr_t target = getAbsoluteAddress("libil2cpp.so", 0x4B6CAC8);
+    if (!IsExecutableTarget(target, 16)) return false;
+    using Fn = void (*)(void*, int, void*);
+    reinterpret_cast<Fn>(target)(data, 1 /*PlayerGameState.Winner*/, frame);
     return true;
 }
 
-// Collection actions run in menus (no match needed) through the captured
-// CheatProvider: dump.cs:120282 UnlockTanks, dump.cs:120300 GiveTankCards,
-// dump.cs:120303 GiveWeaponCards.
-std::atomic<int> g_UnlockPending{0};
-std::atomic<int> g_CardsPending{0};
-std::atomic<int> g_UnlockFired{0};
-std::atomic<int> g_CardsFired{0};
-
-bool UnlockTanksImpl() {
-    void* cp = g_CheatProvider.load(std::memory_order_acquire);
-    if (!cp) return false;
-    const uintptr_t fn = getAbsoluteAddress("libil2cpp.so", 0x53D1D48);
-    if (!IsExecutableTarget(fn, 16)) return false;
-    using Fn = void (*)(void*);
-    reinterpret_cast<Fn>(fn)(cp);
-    return true;
+// Button handlers: queue only - game code runs in RunQueuedActions().
+void DoEliminateOpponents() {
+    g_EliminatePending.store(1, std::memory_order_release);
+}
+void DoInstantQualify() {
+    g_QualifyPending.store(1, std::memory_order_release);
 }
 
-bool GiveCardsImpl() {
-    void* cp = g_CheatProvider.load(std::memory_order_acquire);
-    if (!cp) return false;
-    // Raise the cheat's card amount first (NumberRange max 10) via the
-    // backing fields: dump.cs:119612 <TankCards> 0x18,
-    // dump.cs:119616 <WeaponCards> 0x20.
-    const int amount = 10;
-    std::memcpy(static_cast<unsigned char*>(cp) + 0x18, &amount, sizeof(int));
-    std::memcpy(static_cast<unsigned char*>(cp) + 0x20, &amount, sizeof(int));
-    const uintptr_t tank = getAbsoluteAddress("libil2cpp.so", 0x53D2BE0);
-    const uintptr_t weapon = getAbsoluteAddress("libil2cpp.so", 0x53D2F98);
-    if (!IsExecutableTarget(tank, 16) || !IsExecutableTarget(weapon, 16)) return false;
-    using Fn = void (*)(void*);
-    reinterpret_cast<Fn>(tank)(cp);
-    reinterpret_cast<Fn>(weapon)(cp);
-    return true;
-}
-
-// GAME THREAD ONLY (drained from the TankHealth/Tank hooks). Re-checks the
-// license and a live match because a queued press can sit across a menu or
-// license change - losing the license must drop the pending cheat.
-void RunBattleActions() {
-    const int kill = g_KillPending.exchange(0, std::memory_order_acq_rel);
-    const int win = g_WinPending.exchange(0, std::memory_order_acq_rel);
-    const int unlock = g_UnlockPending.exchange(0, std::memory_order_acq_rel);
-    const int cards = g_CardsPending.exchange(0, std::memory_order_acq_rel);
-    if (!kill && !win && !unlock && !cards) return;
+// GAME THREAD ONLY (drained from the state/movement/data hooks). Re-checks
+// the license: a queued press must not survive a license change. The guard
+// makes InstantQualifyImpl's call into the hooked SetGameState re-entering
+// this drain a no-op instead of a loop.
+void RunQueuedActions() {
+    static thread_local bool draining = false;
+    if (draining) return;
+    draining = true;
+    struct DrainGuard {
+        bool& flag;
+        explicit DrainGuard(bool& f) : flag(f) {}
+        ~DrainGuard() { flag = false; }
+    } guard{draining};
+    const int eliminate = g_EliminatePending.exchange(0, std::memory_order_acq_rel);
+    const int qualify = g_QualifyPending.exchange(0, std::memory_order_acq_rel);
+    if (!eliminate && !qualify) return;
     if (!g_LicenseValid) return; // silently drop everything
-    // Battle actions need a live match; collection actions run in menus.
-    const bool live = HasFreshHealthCapture();
-    if (kill && live) {
-        const int n = KillEnemiesImpl();
-        g_KillDoneCount.store(n >= 0 ? n : -2, std::memory_order_release);
+    if (qualify) {
+        if (InstantQualifyImpl())
+            g_QualifyFired.store(1, std::memory_order_release);
+        else
+            g_QualifyFired.store(-2, std::memory_order_release);
     }
-    if (win && live && WinLevelImpl())
-        g_WinFired.store(1, std::memory_order_release);
-    if (unlock && UnlockTanksImpl())
-        g_UnlockFired.store(1, std::memory_order_release);
-    if (cards && GiveCardsImpl())
-        g_CardsFired.store(1, std::memory_order_release);
-}
-
-// Button handlers: queue only - game code runs on the game thread above.
-void DoKillEnemies() { g_KillPending.store(1, std::memory_order_release); }
-void DoInstantWin() { g_WinPending.store(1, std::memory_order_release); }
-
-// Creates a constant-return patch now, or queues recreation until the target
-// mapping is ready (the first pass can run while libil2cpp is still being
-// mapped). Replaced only while the owning toggle is off, so a live patch is
-// never swapped from under the user.
-void RetryPatch(uintptr_t rva, const char* hex, MemoryPatch* slot) {
-    *slot = MakePatch(rva, hex);
-    if (slot->isValid()) return;
-    LOGE("Patch target not ready at RVA 0x%lx (queued for retry)", (unsigned long)rva);
-    g_InstallRetries.push_back([slot, rva, hex]() {
-        if (isFreeChest || isNoAds) return true; // toggle active: drop the retry
-        *slot = MakePatch(rva, hex);
-        if (slot->isValid()) return true;
-        LOGE("Patch retry failed at RVA 0x%lx", (unsigned long)rva);
-        return false;
-    });
+    if (eliminate) {
+        const int n = EliminateOpponentsImpl();
+        g_EliminateFired.store(n >= 0 ? n : -2, std::memory_order_release);
+    }
 }
 
 // Recomputes every chained toggle from the raw install results. Idempotent:
 // called after the first pass and again after every retry round so a hook
 // that only succeeded on a later attempt un-greys its whole group.
 void FinalizeAvailability() {
-    g_TankHP.available = g_TankHP.installed && g_TankHPTankShadow.installed &&
-                         g_TankMaxHPShadow.installed && g_TankMaxHPTankShadow.installed &&
-                         g_PlayerTankProbe.installed;
-    g_CooldownTurns.available = g_CooldownTurns.installed && g_CooldownStart.installed &&
-                                g_RemainingCooldown.installed && g_CooldownFinished.installed;
-    g_TurnRemaining.available = g_TurnRemaining.installed && g_CurrentTimer.installed &&
-                                g_TimerDuration.installed;
-    g_NoWind.available = g_NoWind.installed && g_WindPhysics.installed &&
-                         g_WindContext.installed;
-    g_BotAccuracySvc.available = g_BotAccuracySvc.installed && g_BotAccuracyData.installed;
-    g_DamageMult.available = g_DamageMult.installed && g_PlayerTankProbe.installed;
-    g_AutoAim.available = g_AutoAim.installed && g_PlayerTankProbe.installed;
-    g_ReadyShot.available = g_ReadyShot.installed && g_PlayerTankProbe.installed;
-    g_ShotSpeed.available = g_ShotSpeed.installed && g_PlayerTankProbe.installed;
-    // Mobility sync rides the player-gate hooks (field writes, no install);
-    // the getter belt is best-effort and not required for availability.
-    g_MoveSpeed.available = g_PlayerTankProbe.installed;
-    g_InfiniteFuel.available = g_PlayerTankProbe.installed;
+    // Field-sync toggles need the movement tick plus the state capture chain
+    // (the local player gate lives there). Raw `installed` results only -
+    // retries below re-chain this after a transient boot failure.
+    const bool stateChain = g_StateProbe.installed;
+    g_MoveSpeed.available = stateChain && g_MovementProbe.installed;
+    g_NoStun.available = g_MoveSpeed.available;
+    g_Godmode.available = g_MoveSpeed.available;
 }
 
 // A full-width, touch-sized control. The native ImGui item owns interaction;
@@ -1102,64 +628,10 @@ void FloatHookControl(const char* label, const char* id, ValueHook<float>& state
     ImGui::EndDisabled();
 }
 
-void IntHookControl(const char* label, const char* id, ValueHook<int>& state) {
-    bool enabled = state.enabled.load(std::memory_order_relaxed);
-    ImGui::BeginDisabled(!state.available);
-    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
-    if (enabled) {
-        int value = state.value.load(std::memory_order_relaxed);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::InputInt(id, &value)) state.value.store(std::max(0, value), std::memory_order_relaxed);
-    }
-    ImGui::EndDisabled();
-}
-
 void BoolHookControl(const char* label, ValueHook<bool>& state) {
     bool enabled = state.enabled.load(std::memory_order_relaxed);
     ImGui::BeginDisabled(!state.available);
     if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
-    ImGui::EndDisabled();
-}
-
-void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
-    ImGui::BeginDisabled(!g_PatchesReady || !patch.isValid());
-    if (ToggleRow(label, enabled)) {
-        if (!(*enabled ? patch.Modify() : patch.Restore())) {
-            *enabled = !*enabled;
-            LOGE("Failed to toggle patch: %s", label);
-        } else {
-            char* begin = reinterpret_cast<char*>(patch.get_TargetAddress());
-            __builtin___clear_cache(begin, begin + patch.get_PatchSize());
-        }
-    }
-    ImGui::EndDisabled();
-}
-
-// One toggle flips a group of related patches together (Free Chest applies or
-// restores both single-instruction patches as a unit and rolls back on error).
-void PatchGroupCheckbox(const char* label, bool* enabled, MemoryPatch** patches, int count) {
-    bool ready = g_PatchesReady;
-    for (int i = 0; i < count; ++i) {
-        if (!patches[i] || !patches[i]->isValid()) ready = false;
-    }
-    ImGui::BeginDisabled(!ready);
-    if (ToggleRow(label, enabled)) {
-        bool ok = true;
-        for (int i = 0; i < count; ++i)
-            ok = (*enabled ? patches[i]->Modify() : patches[i]->Restore()) && ok;
-        if (!ok) {
-            for (int i = 0; i < count; ++i)
-                if (patches[i]->isValid()) patches[i]->Restore();
-            *enabled = false;
-            LOGE("Failed to toggle patch group: %s", label);
-        }
-        for (int i = 0; i < count; ++i) {
-            if (patches[i] && patches[i]->isValid()) {
-                char* begin = reinterpret_cast<char*>(patches[i]->get_TargetAddress());
-                __builtin___clear_cache(begin, begin + patches[i]->get_PatchSize());
-            }
-        }
-    }
     ImGui::EndDisabled();
 }
 
@@ -1204,77 +676,15 @@ double GetMonotonicTimeSeconds() {
 // Called under g_ContextMutex whenever authorization is lost. Resets every
 // feature flag and restores every patch - no cheat may survive a lost license.
 void DisableLicensedFeatures() {
-    // Player
-    g_TankHP.enabled = false;
-    g_TankHPTankShadow.enabled = false;
-    g_TankMaxHPShadow.enabled = false;
-    g_TankMaxHPTankShadow.enabled = false;
-    g_ApplyHit.enabled = false;
-    g_PlayerTankProbe.enabled = false;
-    g_DamageMult.enabled = false;
-    g_EnemyDamage.enabled = false;
-    // Weapon
-    g_AutoAim.enabled = false;
-    g_ReadyShot.enabled = false;
-    g_CooldownTurns.enabled = false;
-    g_CooldownStart.enabled = false;
-    g_RemainingCooldown.enabled = false;
-    g_CooldownFinished.enabled = false;
-    g_Shots.enabled = false;
-    g_ShotSpeed.enabled = false;
-    // Match
-    g_TurnRemaining.enabled = false;
-    g_CurrentTimer.enabled = false;
-    g_TimerDuration.enabled = false;
-    g_NoWind.enabled = false;
-    g_WindPhysics.enabled = false;
-    g_WindContext.enabled = false;
-    g_BotAccuracySvc.enabled = false;
-    g_BotAccuracyData.enabled = false;
-    // Economy
-    g_QueuedCoins.store(-1, std::memory_order_release);
-    g_QueuedGems.store(-1, std::memory_order_release);
-    g_WalletCoinsHook.enabled = false;
-    g_WalletGemsHook.enabled = false;
-    g_XpBoost.enabled = false;
-    // Battle queue: a queued press must not survive a license change.
-    g_KillPending.store(0, std::memory_order_release);
-    g_WinPending.store(0, std::memory_order_release);
-    g_KillDoneCount.store(-1, std::memory_order_release);
-    g_WinFired.store(0, std::memory_order_release);
-    // Mobility + collection queue: same contract as the battle queue.
+    // Player / Round features.
     g_MoveSpeed.enabled = false;
-    g_InfiniteFuel.enabled = false;
-    g_UnlockPending.store(0, std::memory_order_release);
-    g_CardsPending.store(0, std::memory_order_release);
-    g_UnlockFired.store(0, std::memory_order_release);
-    g_CardsFired.store(0, std::memory_order_release);
-    // Restore every patch (Free Chest group + No Ads group).
-    struct PatchState { bool* on; MemoryPatch* patch; };
-    PatchState patches[] = {{&isFreeChest, &hexPatches.TimerChestAvailable},
-                            {&isFreeChest, &hexPatches.TimerChestTimeNeed},
-                            {&isNoAds, &hexPatches.NoInterstitial},
-                            {&isNoAds, &hexPatches.AdsDisabledFlag},
-                            {&isNoAds, &hexPatches.NoAdsActiveFlag},
-                            {&isNoAds, &hexPatches.NoRewarded},
-                            {&isNoAds, &hexPatches.CanShowAdOff},
-                            {&isNoAds, &hexPatches.VideoUnavailable},
-                            {&isNoAds, &hexPatches.NoAdsNecessary},
-                            {&isNoAds, &hexPatches.MaxInterNotReady},
-                            {&isNoAds, &hexPatches.MaxShowInterRet},
-                            {&isNoAds, &hexPatches.MaxRewardedNotReady},
-                            {&isNoAds, &hexPatches.MaxShowRewardedRet},
-                            {&isNoAds, &hexPatches.BannerShowRet},
-                            {&isNoAds, &hexPatches.BannerLoadRet},
-                            {&isNoAds, &hexPatches.AdManagerBannerLoadRet}};
-    for (auto& p : patches) {
-        if (*p.on && p.patch->isValid() && p.patch->Restore()) {
-            char* begin = reinterpret_cast<char*>(p.patch->get_TargetAddress());
-            __builtin___clear_cache(begin, begin + p.patch->get_PatchSize());
-        }
-    }
-    isFreeChest = false;
-    isNoAds = false;
+    g_NoStun.enabled = false;
+    g_Godmode.enabled = false;
+    // Round action queue: a queued press must not survive a license change.
+    g_EliminatePending.store(0, std::memory_order_release);
+    g_QualifyPending.store(0, std::memory_order_release);
+    g_EliminateFired.store(-1, std::memory_order_release);
+    g_QualifyFired.store(0, std::memory_order_release);
 }
 
 // Compact, draggable launcher. The split-V emblem is drawn as vectors so it
@@ -1412,9 +822,9 @@ void RenderUI() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    static const char* const pages[] = {"Player", "Weapon", "Match", "Economy", "Misc"};
-    static const char* const details[] = {"Ketahanan dan serangan", "Tembakan dan senjata",
-                                         "Waktu dan cuaca", "Saldo dan progres", "Lainnya"};
+    static const char* const pages[] = {"Player", "Round", "Match", "Economy", "Misc"};
+    static const char* const details[] = {"Gerakan dan pertahanan", "Aksi ronde",
+                                         "Status permainan", "Informasi server", "Lainnya"};
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const bool compact = availableWidth < 265.0f * g_Scale;
     const float railWidth = 87.0f * g_Scale;
@@ -1439,132 +849,88 @@ void RenderUI() {
     ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
     ImGui::TextDisabled("%s", details[g_SelectedPage]);
     ImGui::Spacing();
-    // Player page: survivability and damage output.
+    // Player page: local movement and survivability field sync.
     if (g_SelectedPage == 0) {
-        IntHookControl("Tank HP", "##tankhp", g_TankHP);
-        BoolHookControl("No Damage", g_ApplyHit);
-        FloatHookControl("Damage", "##damage", g_DamageMult, 1.0f, 10.0f);
-        FloatHookControl("Enemy Damage", "##enemydamage", g_EnemyDamage, 0.0f, 5.0f);
-    }
-    // Weapon page: aim assist, readiness, cooldowns, shot budget, velocity.
-    if (g_SelectedPage == 1) {
-        BoolHookControl("Auto Aim", g_AutoAim);
-        BoolHookControl("Ready Shot", g_ReadyShot);
-        BoolHookControl("No Cooldown", g_CooldownTurns);
-        IntHookControl("Shots", "##shots", g_Shots);
-        FloatHookControl("Shot Speed", "##shotspeed", g_ShotSpeed, 1.0f, 10.0f);
-    }
-    // Match page: turn timer, wind, bot accuracy, battle one-shot cheats.
-    if (g_SelectedPage == 2) {
-        FloatHookControl("Turn Time", "##turntime", g_TurnRemaining, 10.0f, 600.0f);
-        BoolHookControl("No Wind", g_NoWind);
-        FloatHookControl("Bot Accuracy", "##botaccuracy", g_BotAccuracySvc, 0.0f, 1.0f);
-        ImGui::Spacing();
-        ImGui::TextDisabled("Movement");
-        BoolHookControl("Infinite Fuel", g_InfiniteFuel);
         FloatHookControl("Move Speed", "##movespeed", g_MoveSpeed, 1.0f, 3.0f);
-        ImGui::Spacing();
-        ImGui::TextDisabled("Battle");
-        const bool liveMatch = HasFreshHealthCapture();
-        ImGui::BeginDisabled(!liveMatch);
-        if (ImGui::Button("Kill Enemies")) DoKillEnemies();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(g_CheatProvider.load(std::memory_order_acquire) == nullptr);
-        if (ImGui::Button("Instant Win")) DoInstantWin();
+        BoolHookControl("No Stun", g_NoStun);
+        BoolHookControl("Godmode", g_Godmode);
+        if (!g_LocalCaptured.load(std::memory_order_relaxed))
+            ImGui::TextDisabled("Local player not ready - switch screens once");
+    }
+    // Round page: one-shot actions queued here, drained on the game thread.
+    if (g_SelectedPage == 1) {
+        const bool gtmReady =
+            g_GameTargetManager.load(std::memory_order_relaxed) != nullptr &&
+            g_SnapCount.load(std::memory_order_relaxed) > 0;
+        const bool qualifyReady =
+            g_LocalData.load(std::memory_order_relaxed) != nullptr &&
+            g_Frame.load(std::memory_order_relaxed) != nullptr;
+        ImGui::BeginDisabled(!gtmReady);
+        if (ImGui::Button("Eliminate Opponents")) DoEliminateOpponents();
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!qualifyReady);
+        if (ImGui::Button("Instant Qualify")) DoInstantQualify();
         ImGui::EndDisabled();
         // Live status: presses queue, the game thread drains (see
-        // RunBattleActions), so results appear one tick after the press.
-        std::string battleStatus;
-        const int killCount = g_KillDoneCount.load(std::memory_order_relaxed);
-        if (g_KillPending.load(std::memory_order_relaxed))
-            battleStatus = "Kill Enemies queued...";
-        else if (killCount == -2)
-            battleStatus = "Kill Enemies not ready";
-        else if (killCount >= 0)
-            battleStatus = "Enemy tanks defeated: " + std::to_string(killCount);
-        const int winState = g_WinFired.load(std::memory_order_relaxed);
-        if (g_WinPending.load(std::memory_order_relaxed))
-            battleStatus = battleStatus.empty() ? "Instant Win queued..."
-                                               : battleStatus + ", win queued...";
-        else if (winState == 1)
-            battleStatus = battleStatus.empty() ? "WinLevel invoked"
-                                               : battleStatus + ", WinLevel invoked";
-        if (battleStatus.empty() && liveMatch &&
-            g_CheatProvider.load(std::memory_order_acquire) == nullptr)
-            battleStatus = "Win hook not ready - leave and re-enter match";
-        if (!battleStatus.empty())
-            ImGui::TextDisabled("%s", battleStatus.c_str());
+        // RunQueuedActions), so results appear one tick after the press.
+        std::string roundStatus;
+        const int elimState = g_EliminateFired.load(std::memory_order_relaxed);
+        if (g_EliminatePending.load(std::memory_order_relaxed))
+            roundStatus = "Eliminate queued...";
+        else if (elimState == -2)
+            roundStatus = "Eliminate not ready";
+        else if (elimState >= 0)
+            roundStatus = "Opponents eliminated: " + std::to_string(elimState);
+        const int qualState = g_QualifyFired.load(std::memory_order_relaxed);
+        if (g_QualifyPending.load(std::memory_order_relaxed))
+            roundStatus = roundStatus.empty() ? "Qualify queued..."
+                                              : roundStatus + ", qualify queued...";
+        else if (qualState == 1)
+            roundStatus = roundStatus.empty() ? "Qualify applied"
+                                              : roundStatus + ", qualify applied";
+        else if (qualState == -2)
+            roundStatus = roundStatus.empty() ? "Qualify not ready"
+                                              : roundStatus + ", qualify not ready";
+        if (roundStatus.empty() && !gtmReady)
+            roundStatus = "No players captured - enter a round first";
+        if (!roundStatus.empty())
+            ImGui::TextDisabled("%s", roundStatus.c_str());
     }
-    // Economy page: wallet set (queued), free chest, XP boost.
+    // Match page: live state and capture readouts for troubleshooting.
+    if (g_SelectedPage == 2) {
+        ImGui::TextDisabled("State");
+        static const char* const stateNames[] = {
+            "Unknown", "Warm Up", "Matchmaking", "Level Intro",
+            "Countdown", "Round Live", "Round Ended"};
+        const unsigned char st = g_GameplayState.load(std::memory_order_relaxed);
+        ImGui::Text("%s", st < 7 ? stateNames[st] : "Unknown");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Captures");
+        ImGui::Text("Local player: %s",
+                    g_LocalCaptured.load(std::memory_order_relaxed) ? "ready"
+                                                                    : "not ready");
+        ImGui::Text("Round manager: %s",
+                    g_GameTargetManager.load(std::memory_order_relaxed) ? "ready"
+                                                                        : "not ready");
+        ImGui::Text("Players captured: %d",
+                    g_SnapCount.load(std::memory_order_relaxed));
+        if (!g_LocalCaptured.load(std::memory_order_relaxed))
+            ImGui::TextDisabled("Switch screens once so the game hooks can attach");
+    }
+    // Economy page: server-validated commerce - nothing to change locally.
     if (g_SelectedPage == 3) {
-        ImGui::BeginDisabled(!g_CoinsChange || !g_WalletCoinsHook.available);
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Coins");
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputInt("##coins-to-set", &g_NewCoins);
-        g_NewCoins = std::max(0, g_NewCoins);
-        if (ImGui::Button("Set##coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Gems");
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputInt("##gems-to-set", &g_NewGems);
-        g_NewGems = std::max(0, g_NewGems);
-        if (ImGui::Button("Set##gems")) g_QueuedGems.store(g_NewGems, std::memory_order_release);
-        if (g_QueuedCoins.load() >= 0 || g_QueuedGems.load() >= 0) {
-            ImGui::TextUnformatted("Waiting for wallet read");
-            if (ImGui::Button("Cancel Pending")) {
-                g_QueuedCoins.store(-1, std::memory_order_release);
-                g_QueuedGems.store(-1, std::memory_order_release);
-            }
-        }
-        ImGui::EndDisabled();
-        ImGui::Spacing();
-        MemoryPatch* chestPatches[2] = {&hexPatches.TimerChestAvailable,
-                                        &hexPatches.TimerChestTimeNeed};
-        PatchGroupCheckbox("Free Chest", &isFreeChest, chestPatches, 2);
-        IntHookControl("XP Boost", "##xpboost", g_XpBoost);
-        ImGui::Spacing();
-        ImGui::TextDisabled("Collection");
-        ImGui::BeginDisabled(g_CheatProvider.load(std::memory_order_acquire) == nullptr);
-        if (ImGui::Button("Unlock Tanks"))
-            g_UnlockPending.store(1, std::memory_order_release);
-        ImGui::SameLine();
-        if (ImGui::Button("Give Cards"))
-            g_CardsPending.store(1, std::memory_order_release);
-        ImGui::EndDisabled();
-        // Live status: presses queue, wallet/state hooks drain on the game
-        // thread (see RunBattleActions).
-        std::string collStatus;
-        if (g_UnlockPending.load(std::memory_order_relaxed))
-            collStatus = "Unlock Tanks queued...";
-        else if (g_UnlockFired.load(std::memory_order_relaxed) == 1)
-            collStatus = "All tanks unlocked";
-        if (g_CardsPending.load(std::memory_order_relaxed))
-            collStatus = collStatus.empty() ? "Give Cards queued..."
-                                           : collStatus + ", cards queued...";
-        else if (g_CardsFired.load(std::memory_order_relaxed) == 1)
-            collStatus = collStatus.empty() ? "Cards granted: 10 + 10"
-                                           : collStatus + ", cards granted";
-        if (collStatus.empty() &&
-            g_CheatProvider.load(std::memory_order_acquire) == nullptr)
-            collStatus = "Game hook not ready - switch screens once";
-        if (!collStatus.empty())
-            ImGui::TextDisabled("%s", collStatus.c_str());
+        ImGui::TextWrapped(
+            "Currency, gems and shop purchases are validated by the server. "
+            "There is nothing safe to change locally.");
+        ImGui::TextDisabled("Client-only: local wallet edits are not offered.");
     }
-    // Misc page: ads (policy + manager + SDK gates, client-only).
+    // Misc page: about and license notes (expiry is shown at the top).
     if (g_SelectedPage == 4) {
-        MemoryPatch* adPatches[] = {
-            &hexPatches.NoInterstitial, &hexPatches.AdsDisabledFlag,
-            &hexPatches.NoAdsActiveFlag, &hexPatches.NoRewarded,
-            &hexPatches.CanShowAdOff, &hexPatches.VideoUnavailable,
-            &hexPatches.NoAdsNecessary, &hexPatches.MaxInterNotReady,
-            &hexPatches.MaxShowInterRet, &hexPatches.MaxRewardedNotReady,
-            &hexPatches.MaxShowRewardedRet, &hexPatches.BannerShowRet,
-            &hexPatches.BannerLoadRet, &hexPatches.AdManagerBannerLoadRet};
-        PatchGroupCheckbox("No Ads", &isNoAds, adPatches,
-                           (int)(sizeof(adPatches) / sizeof(adPatches[0])));
-        ImGui::TextDisabled("Semua iklan (interstitial, rewarded, banner)");
+        ImGui::TextDisabled("About");
+        ImGui::TextWrapped(
+            "Void Mod overlay. Every feature toggle and queued action resets "
+            "when the license is lost.");
     }
     ImGui::EndChild();
     ImGui::PopID();
@@ -1960,7 +1326,7 @@ void* hack_thread(void*) {
     // a moment under boot pressure. Wait until the highest hooked RVA sits in
     // a readable executable region so the first pass does not skip targets.
     for (int i = 0; i < 30 && !g_StopHackThread.load(); ++i) {
-        uintptr_t top = getAbsoluteAddress("libil2cpp.so", 0x53B13CC);
+        uintptr_t top = getAbsoluteAddress("libil2cpp.so", 0x4B6CB18);
         if (top != 0 && IsExecutableTarget(top, 20)) break;
         sleep(1);
     }
@@ -1968,119 +1334,24 @@ void* hack_thread(void*) {
     // Every line comment below is the verified dump.cs line for that RVA.
     pthread_mutex_lock(&g_ContextMutex);
     if (!g_StopHackThread.load()) {
-        // --- Player ---
-        // dump.cs:34971 TankHealth.get_HealthPoints (gap 36 -> hook)
-        InstallValueHook(g_TankHP, 0x50F19F4, reinterpret_cast<void*>(HookTankHealthHP));
-        // dump.cs:9866 Tank.get_HealthPoints (gap 24 -> hook)
-        InstallValueHook(g_TankHPTankShadow, 0x52AD870, reinterpret_cast<void*>(HookTankHP));
-        // dump.cs:34989 TankHealth.get_MaxHealthPoints (gap 8 -> hook)
-        InstallValueHook(g_TankMaxHPShadow, 0x50F542C, reinterpret_cast<void*>(HookTankHealthMaxHP));
-        // dump.cs:9863 Tank.get_MaxHealthPoints (gap 24 -> hook)
-        InstallValueHook(g_TankMaxHPTankShadow, 0x52AD858, reinterpret_cast<void*>(HookTankMaxHP));
-        // dump.cs:35005 TankHealth.ApplyHit (gap 320 -> hook)
-        InstallValueHook(g_ApplyHit, 0x50F54AC, reinterpret_cast<void*>(HookApplyHit));
-        // dump.cs:9938 Tank.get_IsPlayerTank (gap 124 -> passthrough capture)
-        InstallValueHook(g_PlayerTankProbe, 0x52ADCFC, reinterpret_cast<void*>(HookIsPlayerTankProbe));
-        // dump.cs:1109818 DebugTool.EnableTouchSequence (gap 628 -> capture)
-        InstallValueHook(g_DebugToolEnableTouch, 0x2B29D78, reinterpret_cast<void*>(HookDebugToolEnableTouch));
-        // dump.cs:1109857 DebugTool.InitCheatProvider (gap 816 -> capture)
-        InstallValueHook(g_DebugToolInitCheat, 0x2B2A980, reinterpret_cast<void*>(HookDebugToolInitCheat));
-        // dump.cs:1109872 DebugTool.OnSequenceCompleted (gap 328 -> capture)
-        InstallValueHook(g_DebugToolSeqDone, 0x2B2B108, reinterpret_cast<void*>(HookDebugToolSeqDone));
-        // dump.cs:120142 CheatProvider.OnGameStateChanged (gap 4532 -> capture)
-        InstallValueHook(g_CheatOnState, 0x53CFB24, reinterpret_cast<void*>(HookCheatOnGameState));
-        // dump.cs:120071 CheatProvider..ctor (gap 404 -> capture)
-        InstallValueHook(g_CheatCtor, 0x53C9E70, reinterpret_cast<void*>(HookCheatCtor));
-        // dump.cs:1109869 DebugTool.OnButtonClicked (gap 156 -> capture)
-        InstallValueHook(g_DebugToolCorner, 0x2B2B06C, reinterpret_cast<void*>(HookDebugToolCorner));
-        // dump.cs:10442 TankEngine.get_Speed (gap 8 -> Move Speed getter belt)
-        InstallValueHook(g_MoveSpeedGet, 0x52B35A8, reinterpret_cast<void*>(HookEngineSpeed));
-        // dump.cs:9801 Tank.get_DamageMultiplier (gap 8 -> hook)
-        InstallValueHook(g_DamageMult, 0x52AD6B4, reinterpret_cast<void*>(HookTankDamage));
-        // dump.cs:5975 LevelManager.get_EnemyDamageMultiplier (gap 24 -> hook)
-        InstallValueHook(g_EnemyDamage, 0x51B7C44, reinterpret_cast<void*>(HookEnemyDamage));
-        // --- Weapon ---
-        // dump.cs:9976 Tank.get_IsCheatAutoAimEnabled (gap 8 -> hook)
-        InstallValueHook(g_AutoAim, 0x52AF46C, reinterpret_cast<void*>(HookAutoAim));
-        // dump.cs:9929 Tank.get_IsReadyForShot (gap 8 -> hook)
-        InstallValueHook(g_ReadyShot, 0x52AF20C, reinterpret_cast<void*>(HookReadyShot));
-        // dump.cs:77369 WeaponMatchRules.get_CooldownTurns (gap 8 -> hook)
-        InstallValueHook(g_CooldownTurns, 0x5254A48, reinterpret_cast<void*>(HookCooldownTurns));
-        // dump.cs:77366 WeaponMatchRules.get_StartCooldownTurns (gap 8 -> hook)
-        InstallValueHook(g_CooldownStart, 0x5254A40, reinterpret_cast<void*>(HookCooldownStart));
-        // dump.cs:68174 ProgressiveWeaponLoadoutSlotState.get_RemainingCooldownTurns
-        InstallValueHook(g_RemainingCooldown, 0x520C08C, reinterpret_cast<void*>(HookRemainingCooldown));
-        // dump.cs:68181 ProgressiveWeaponLoadoutSlotState.get_IsCooldownFinished
-        InstallValueHook(g_CooldownFinished, 0x520C09C, reinterpret_cast<void*>(HookCooldownFinished));
-        // dump.cs:68672 LegacyWeaponLoadoutSlotState.get_AvailableShotsCount
-        InstallValueHook(g_Shots, 0x5210E30, reinterpret_cast<void*>(HookShots));
-        // dump.cs:9808 Tank.get_WeaponMaxSpeed (gap 60 -> hook)
-        InstallValueHook(g_ShotSpeed, 0x52AD6C4, reinterpret_cast<void*>(HookShotSpeed));
-        // --- Match ---
-        // dump.cs:67561 ArenaLevelTimer.get_RemainingTurnTime (gap 28 -> hook)
-        InstallValueHook(g_TurnRemaining, 0x520693C, reinterpret_cast<void*>(HookTurnRemaining));
-        // dump.cs:67661 LevelTimer.get_CurrentTimerTime (gap 8 -> hook)
-        InstallValueHook(g_CurrentTimer, 0x52079F8, reinterpret_cast<void*>(HookCurrentTimer));
-        // dump.cs:74229 CommonLevelSettings.get_TimerDuration (gap 8 -> hook)
-        InstallValueHook(g_TimerDuration, 0x5246734, reinterpret_cast<void*>(HookTimerDuration));
-        // dump.cs:65295 LevelWeatherManager.get_WindVelocity (gap 48 -> hook)
-        InstallValueHook(g_NoWind, 0x51F11DC, reinterpret_cast<void*>(HookWindWeather));
-        // dump.cs:12239 MovementsPhysics.get_WindVelocity (gap 8 -> hook)
-        InstallValueHook(g_WindPhysics, 0x539E554, reinterpret_cast<void*>(HookWindPhysics));
-        // dump.cs:74484 LevelContext.get_WindVelocity (gap 8 -> hook)
-        InstallValueHook(g_WindContext, 0x5246B10, reinterpret_cast<void*>(HookWindContext));
-        // dump.cs:71104 AccuracyDynamicDifficultyService.get_CurrentBotAccuracy
-        InstallValueHook(g_BotAccuracySvc, 0x522B76C, reinterpret_cast<void*>(HookBotAccuracy));
-        // dump.cs:71893 DynamicDifficultyData.get_CurrentBotAccuracy (struct)
-        InstallValueHook(g_BotAccuracyData, 0x52300D8, reinterpret_cast<void*>(HookBotAccuracyData));
-        // --- Economy ---
-        // dump.cs:42805 CoinsWallet.ChangeCurrency - direct call, never hooked
-        const uintptr_t coinsChange = getAbsoluteAddress("libil2cpp.so", 0x511DD64);
-        if (IsExecutableTarget(coinsChange, 4))
-            g_CoinsChange = reinterpret_cast<CoinsChangeFn>(coinsChange);
-        // dump.cs:42802 CoinsWallet.Get (gap 120 -> hook, queue drain)
-        InstallValueHook(g_WalletCoinsHook, 0x511DD98, reinterpret_cast<void*>(HookWalletCoinsGet));
-        // dump.cs:42859 GemsWallet.ChangeCurrency - direct call, never hooked
-        const uintptr_t gemsChange = getAbsoluteAddress("libil2cpp.so", 0x511E024);
-        if (IsExecutableTarget(gemsChange, 4))
-            g_GemsChange = reinterpret_cast<GemsChangeFn>(gemsChange);
-        // dump.cs:42856 GemsWallet.Get (gap 120 -> hook, queue drain)
-        InstallValueHook(g_WalletGemsHook, 0x511E058, reinterpret_cast<void*>(HookWalletGemsGet));
-        // dump.cs:116197 UserProgressionService.ChangeExperience (gap 728)
-        InstallValueHook(g_XpBoost, 0x53B13CC, reinterpret_cast<void*>(HookChangeExperience));
-        // --- Patches (constant returns, gaps >= 16) ---
-        // dump.cs:6707 get_IsTimerChestAvailable -> return true (gap 172)
-        RetryPatch(0x51BB2D0, "20 00 80 52 C0 03 5F D6", &hexPatches.TimerChestAvailable);
-        // dump.cs:6718 get_TimerChestTimeNeed -> return 0 (gap 280, TimeSpan)
-        RetryPatch(0x51BB37C, "00 00 80 52 C0 03 5F D6", &hexPatches.TimerChestTimeNeed);
-        // dump.cs:51771 get_CanShowInterstitial -> return false (gap 24)
-        RetryPatch(0x516D750, "00 00 80 52 C0 03 5F D6", &hexPatches.NoInterstitial);
-        // No Ads: policy layer (AdvertisingAccessPolicy / necessary-info).
-        // dump.cs:51765 get_IsAdsDisabled -> return true (gap 52)
-        RetryPatch(0x516D65C, "20 00 80 52 C0 03 5F D6", &hexPatches.AdsDisabledFlag);
-        // dump.cs:51768 get_IsNoAdsActive -> return true (gap 192)
-        RetryPatch(0x516D690, "20 00 80 52 C0 03 5F D6", &hexPatches.NoAdsActiveFlag);
-        // dump.cs:51774 get_CanShowRewarded -> return false (gap 40)
-        RetryPatch(0x516D768, "00 00 80 52 C0 03 5F D6", &hexPatches.NoRewarded);
-        // dump.cs:52047 AdvertisingManager.CanShowAd -> return false (gap 76)
-        RetryPatch(0x516E1A4, "00 00 80 52 C0 03 5F D6", &hexPatches.CanShowAdOff);
-        // dump.cs:52007 AdvertisingManager.IsVideoAvailable -> return false (gap 340)
-        RetryPatch(0x516E578, "00 00 80 52 C0 03 5F D6", &hexPatches.VideoUnavailable);
-        // dump.cs:52152 AdvertisingNecessaryGameData.get_IsNoAdsActive -> true (gap 20)
-        RetryPatch(0x5172144, "20 00 80 52 C0 03 5F D6", &hexPatches.NoAdsNecessary);
-        // AppLovin MAX SDK: readiness false + show methods no-op (gaps 288/436).
-        RetryPatch(0x48ADCC8, "00 00 80 52 C0 03 5F D6", &hexPatches.MaxInterNotReady);
-        RetryPatch(0x48ADDE8, "C0 03 5F D6", &hexPatches.MaxShowInterRet);
-        RetryPatch(0x48AE170, "00 00 80 52 C0 03 5F D6", &hexPatches.MaxRewardedNotReady);
-        RetryPatch(0x48AE290, "C0 03 5F D6", &hexPatches.MaxShowRewardedRet);
-        // Google Mobile Ads banner clients: never load or show (gaps 212/124).
-        RetryPatch(0x4847434, "C0 03 5F D6", &hexPatches.BannerShowRet);
-        RetryPatch(0x4846428, "C0 03 5F D6", &hexPatches.BannerLoadRet);
-        RetryPatch(0x483EA90, "C0 03 5F D6", &hexPatches.AdManagerBannerLoadRet);
-        // A toggle is available only when every hook it depends on installed
-        // (see FinalizeAvailability): the four HP getters need the
-        // get_IsPlayerTank capture; cooldown/turn/wind/accuracy shadows
-        // mirror their primary.
+        // Stumble Guys hooks; every line cites the verified dump.cs line.
+        // dump.cs:41670 GameManager.OnGameplayStateChanged (gap 156 -> hook)
+        InstallValueHook(g_StateProbe, 0x3130898,
+                         reinterpret_cast<void*>(HookGameplayState));
+        // dump.cs:333352 MovementSystem.Update (gap 752 -> hook)
+        InstallValueHook(g_MovementProbe, 0x4A49270,
+                         reinterpret_cast<void*>(HookMovementUpdate));
+        // dump.cs:294499 FallGirlPlayerData.SetGameState (gap 80 -> hook)
+        InstallValueHook(g_SetStateProbe, 0x4B6CAC8,
+                         reinterpret_cast<void*>(HookSetGameState));
+        // dump.cs:294502 FallGirlPlayerData.IsPlaying (gap 16 -> hook)
+        InstallValueHook(g_IsPlayingProbe, 0x4B6CB18,
+                         reinterpret_cast<void*>(HookIsPlaying));
+        // dump.cs:333403 MovementSystem.ShouldUseAiMovement (gap 24 -> hook)
+        InstallValueHook(g_AiMoveProbe, 0x4A4BB70,
+                         reinterpret_cast<void*>(HookShouldUseAiMovement));
+        // A toggle is available only when its capture chain installed; the
+        // retry rounds below re-chain through FinalizeAvailability.
         FinalizeAvailability();
         g_PatchesReady = true;
     }
