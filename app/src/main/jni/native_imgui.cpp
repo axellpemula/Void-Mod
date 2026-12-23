@@ -211,6 +211,67 @@ bool CallIsPlayerTank(void* instance) {
     return original(instance, nullptr);
 }
 
+// --- Battle cheat support: live TankHealth capture -------------------------
+// The HP/ApplyHit hooks observe TankHealth objects the game is touching
+// right now, so those pointers are safe to remember. Each slot keeps the
+// il2cpp klass seen at capture time: if the address is later reused by a
+// different class the klass re-check rejects it before any write.
+double GetMonotonicTimeSeconds(); // defined below the UI block
+
+constexpr int kHealthCaptureCap = 16;
+struct HealthCapture {
+    std::atomic<void*> ptr{nullptr};
+    std::atomic<void*> klass{nullptr};
+    std::atomic<long long> tickMs{0};
+};
+HealthCapture g_HealthCaptures[kHealthCaptureCap];
+
+// TankHealth._healthPoints (dump.cs:34946, offset 0x40) and the Unity
+// object header: m_CachedPtr (dump.cs:716935, offset 0x10) is cleared on
+// destroy, which is how stale captures are rejected at use time.
+constexpr std::uintptr_t kTankHealthPointsOffset = 0x40;
+constexpr std::uintptr_t kUnityCachedPtrOffset = 0x10;
+
+void CaptureTankHealth(void* instance) {
+    if (!instance) return;
+    void* klass = nullptr;
+    std::memcpy(&klass, instance, sizeof(void*));
+    if (!klass) return;
+    const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
+    for (int i = 0; i < kHealthCaptureCap; ++i) {
+        if (g_HealthCaptures[i].ptr.load(std::memory_order_relaxed) == instance) {
+            g_HealthCaptures[i].klass.store(klass, std::memory_order_relaxed);
+            g_HealthCaptures[i].tickMs.store(nowMs, std::memory_order_relaxed);
+            return;
+        }
+    }
+    int slot = -1;
+    int oldest = 0;
+    for (int i = 0; i < kHealthCaptureCap; ++i) {
+        void* p = g_HealthCaptures[i].ptr.load(std::memory_order_relaxed);
+        if (!p) { slot = i; break; }
+        if (g_HealthCaptures[i].tickMs.load(std::memory_order_relaxed) <
+            g_HealthCaptures[oldest].tickMs.load(std::memory_order_relaxed))
+            oldest = i;
+    }
+    if (slot < 0) slot = oldest;
+    g_HealthCaptures[slot].ptr.store(nullptr, std::memory_order_relaxed);
+    g_HealthCaptures[slot].klass.store(klass, std::memory_order_relaxed);
+    g_HealthCaptures[slot].tickMs.store(nowMs, std::memory_order_relaxed);
+    g_HealthCaptures[slot].ptr.store(instance, std::memory_order_release);
+}
+
+// A fresh capture inside the last 15s means a match is live right now.
+bool HasFreshHealthCapture() {
+    const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
+    for (int i = 0; i < kHealthCaptureCap; ++i) {
+        if (g_HealthCaptures[i].ptr.load(std::memory_order_relaxed) &&
+            nowMs - g_HealthCaptures[i].tickMs.load(std::memory_order_relaxed) <= 15000)
+            return true;
+    }
+    return false;
+}
+
 // Tank.<IsCheatAutoAimEnabled>k__BackingField (dump.cs:9691, instance offset
 // 0x212) - field offset, not an RVA. il2cpp may inline the tiny property
 // getter into the aiming code, which silently defeats a hook on the getter
@@ -266,6 +327,7 @@ int HookTankHealthHP(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHP));
     if (!original) return 0;
+    if (instance) CaptureTankHealth(instance);
     if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
@@ -291,6 +353,7 @@ int HookTankHealthMaxHP(void* instance, const void* method) {
     using Original = int (*)(void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankMaxHPShadow));
     if (!original) return 0;
+    if (instance) CaptureTankHealth(instance);
     if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
@@ -317,6 +380,7 @@ int HookApplyHit(void* instance, int damage, void* damageInfo, const void* metho
     using Original = int (*)(void*, int, void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_ApplyHit));
     if (!original) return 0;
+    if (instance) CaptureTankHealth(instance);
     if (instance && g_ApplyHit.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
         damage = 0;
     return original(instance, damage, damageInfo, method);
@@ -651,6 +715,117 @@ template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, 
     g_InstallRetries.push_back([&state, rva, callback]() {
         return TryInstallValueHook(state, rva, callback);
     });
+}
+
+// --- Battle cheats: instant win + enemy kill --------------------------------
+// The game ships its own debug CheatProvider; DebugTool holds it at offset
+// 0x30 (dump.cs:1109781). The three capture hooks below are pure
+// passthroughs: whenever the game pumps the debug tool, the live DebugTool
+// `this` pointer is read and the injected CheatProvider is kept for the
+// Instant Win button (dump.cs:120075 CheatProvider.WinLevel).
+constexpr std::uintptr_t kDebugToolCheatProviderOffset = 0x30;
+std::atomic<void*> g_CheatProvider{nullptr};
+
+ValueHook<bool> g_DebugToolEnableTouch(false); // capture, never enabled
+ValueHook<bool> g_DebugToolInitCheat(false);   // capture, never enabled
+ValueHook<bool> g_DebugToolSeqDone(false);     // capture, never enabled
+
+void CaptureCheatProvider(void* debugTool) {
+    if (!debugTool) return;
+    void* cp = nullptr;
+    std::memcpy(&cp, static_cast<unsigned char*>(debugTool) + kDebugToolCheatProviderOffset,
+                sizeof(void*));
+    if (cp) g_CheatProvider.store(cp, std::memory_order_release);
+}
+
+void DebugToolPassthrough(ValueHook<bool>& state, void* instance, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(state.original.load(std::memory_order_acquire));
+    if (original) original(instance, method);
+    CaptureCheatProvider(instance);
+}
+
+void HookDebugToolEnableTouch(void* instance, const void* method) {
+    DebugToolPassthrough(g_DebugToolEnableTouch, instance, method);
+}
+void HookDebugToolInitCheat(void* instance, const void* method) {
+    DebugToolPassthrough(g_DebugToolInitCheat, instance, method);
+}
+void HookDebugToolSeqDone(void* instance, const void* method) {
+    DebugToolPassthrough(g_DebugToolSeqDone, instance, method);
+}
+
+// Render-thread only: button handlers write it, the Match page reads it.
+std::string g_BattleStatus;
+
+// Kill every freshly captured enemy tank: call the real setter so death
+// events fire, then force the backing field if the setter early-returned.
+// dump.cs:34974 TankHealth.set_HealthPoints (gap 8 -> direct call).
+void DoKillEnemies() {
+    const uintptr_t setter = getAbsoluteAddress("libil2cpp.so", 0x50F5360);
+    if (!IsExecutableTarget(setter, 8)) {
+        g_BattleStatus = "Kill Enemies not ready";
+        return;
+    }
+    if (!HasFreshHealthCapture()) {
+        g_BattleStatus = "No live match detected";
+        return;
+    }
+    using SetHealth = void (*)(void*, int);
+    const auto setHealth = reinterpret_cast<SetHealth>(setter);
+    const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
+    int killed = 0;
+    for (int i = 0; i < kHealthCaptureCap; ++i) {
+        void* ptr = g_HealthCaptures[i].ptr.load(std::memory_order_acquire);
+        if (!ptr) continue;
+        if (nowMs - g_HealthCaptures[i].tickMs.load(std::memory_order_relaxed) > 15000)
+            continue;
+        void* klass = nullptr;
+        std::memcpy(&klass, ptr, sizeof(void*));
+        if (klass != g_HealthCaptures[i].klass.load(std::memory_order_relaxed)) continue;
+        void* cached = nullptr;
+        std::memcpy(&cached, static_cast<unsigned char*>(ptr) + kUnityCachedPtrOffset,
+                    sizeof(void*));
+        if (!cached) continue; // Unity destroyed the object
+        if (IsPlayerHealth(ptr)) continue;
+        int hp = 0;
+        std::memcpy(&hp, static_cast<unsigned char*>(ptr) + kTankHealthPointsOffset,
+                    sizeof(int));
+        if (hp <= 0) continue;
+        setHealth(ptr, 0);
+        std::memcpy(&hp, static_cast<unsigned char*>(ptr) + kTankHealthPointsOffset,
+                    sizeof(int));
+        if (hp > 0) {
+            hp = 0;
+            std::memcpy(static_cast<unsigned char*>(ptr) + kTankHealthPointsOffset, &hp,
+                        sizeof(int));
+        }
+        ++killed;
+    }
+    g_BattleStatus = killed > 0
+                         ? "Enemy tanks defeated: " + std::to_string(killed)
+                         : "No fresh enemy tanks detected";
+}
+
+// Instant Win: call the game's own CheatProvider.WinLevel (dump.cs:120075).
+void DoInstantWin() {
+    void* cp = g_CheatProvider.load(std::memory_order_acquire);
+    if (!cp) {
+        g_BattleStatus = "CheatProvider not ready";
+        return;
+    }
+    if (!HasFreshHealthCapture()) {
+        g_BattleStatus = "No live match detected";
+        return;
+    }
+    const uintptr_t win = getAbsoluteAddress("libil2cpp.so", 0x53CA004);
+    if (!IsExecutableTarget(win, 16)) {
+        g_BattleStatus = "WinLevel not ready";
+        return;
+    }
+    using WinFn = void (*)(void*);
+    reinterpret_cast<WinFn>(win)(cp);
+    g_BattleStatus = "WinLevel invoked";
 }
 
 // Creates a constant-return patch now, or queues recreation until the target
@@ -1073,11 +1248,22 @@ void RenderUI() {
         IntHookControl("Shots", "##shots", g_Shots);
         FloatHookControl("Shot Speed", "##shotspeed", g_ShotSpeed, 1.0f, 10.0f);
     }
-    // Match page: turn timer, wind, bot accuracy.
+    // Match page: turn timer, wind, bot accuracy, battle one-shot cheats.
     if (g_SelectedPage == 2) {
         FloatHookControl("Turn Time", "##turntime", g_TurnRemaining, 10.0f, 600.0f);
         BoolHookControl("No Wind", g_NoWind);
         FloatHookControl("Bot Accuracy", "##botaccuracy", g_BotAccuracySvc, 0.0f, 1.0f);
+        ImGui::Spacing();
+        ImGui::TextDisabled("Battle");
+        ImGui::BeginDisabled(!HasFreshHealthCapture());
+        if (ImGui::Button("Kill Enemies")) DoKillEnemies();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(g_CheatProvider.load(std::memory_order_acquire) == nullptr);
+        if (ImGui::Button("Instant Win")) DoInstantWin();
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (!g_BattleStatus.empty())
+            ImGui::TextDisabled("%s", g_BattleStatus.c_str());
     }
     // Economy page: wallet set (queued), free chest, XP boost.
     if (g_SelectedPage == 3) {
@@ -1537,6 +1723,12 @@ void* hack_thread(void*) {
         InstallValueHook(g_ApplyHit, 0x50F54AC, reinterpret_cast<void*>(HookApplyHit));
         // dump.cs:9938 Tank.get_IsPlayerTank (gap 124 -> passthrough capture)
         InstallValueHook(g_PlayerTankProbe, 0x52ADCFC, reinterpret_cast<void*>(HookIsPlayerTankProbe));
+        // dump.cs:1109818 DebugTool.EnableTouchSequence (gap 628 -> capture)
+        InstallValueHook(g_DebugToolEnableTouch, 0x2B29D78, reinterpret_cast<void*>(HookDebugToolEnableTouch));
+        // dump.cs:1109857 DebugTool.InitCheatProvider (gap 816 -> capture)
+        InstallValueHook(g_DebugToolInitCheat, 0x2B2A980, reinterpret_cast<void*>(HookDebugToolInitCheat));
+        // dump.cs:1109872 DebugTool.OnSequenceCompleted (gap 328 -> capture)
+        InstallValueHook(g_DebugToolSeqDone, 0x2B2B108, reinterpret_cast<void*>(HookDebugToolSeqDone));
         // dump.cs:9801 Tank.get_DamageMultiplier (gap 8 -> hook)
         InstallValueHook(g_DamageMult, 0x52AD6B4, reinterpret_cast<void*>(HookTankDamage));
         // dump.cs:5975 LevelManager.get_EnemyDamageMultiplier (gap 24 -> hook)
