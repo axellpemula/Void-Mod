@@ -213,7 +213,7 @@ class MenuTest(unittest.TestCase):
         cls.native = (ROOT / 'app/src/main/jni/native_imgui.cpp').read_text(encoding='utf-8')
 
     def test_pages_present(self):
-        for page in ('Player', 'Weapon', 'Match', 'Economy', 'Misc'):
+        for page in ('Player', 'Weapon', 'Match', 'Economy', 'Misc', 'Settings'):
             self.assertIn(f'"{page}"', self.native)
 
     def test_feature_labels_present(self):
@@ -225,6 +225,25 @@ class MenuTest(unittest.TestCase):
         ]
         for label in labels:
             self.assertIn(f'"{label}"', self.native)
+
+    def test_settings_page_and_config(self):
+        """Settings page: menu/bubble scale, theme accent presets + picker,
+        and clipboard config export/import backed by nativeConfig* JNI."""
+        for label in ('"Menu Scale"', '"Bubble Scale"', '"Export Config"',
+                      '"Import Config"', '"Reset Defaults"', '"TEMA WARNA"',
+                      '"CONFIG"'):
+            self.assertIn(label, self.native, f'missing settings label {label}')
+        self.assertIn('SerializeConfig', self.native)
+        self.assertIn('ApplyConfigEntry', self.native)
+        self.assertIn('nativeConfigImport', self.native)
+        self.assertIn('voidmod.cfg', self.native)
+        self.assertIn('g_BubbleScale', self.native)
+        self.assertIn('DrawSettingsPage', self.native)
+        # Feature states never touch disk; only settings are persisted.
+        disk_block = self.native[self.native.index('void SaveConfigFile()'):
+                                 self.native.index('void SaveConfigFile()') + 400]
+        self.assertIn('SerializeSettings', disk_block)
+        self.assertNotIn('SerializeConfig(', disk_block)
 
     def test_no_subway_leftovers(self):
         for stale in ('Jump No Limit', 'Power-ups', 'Game Flow', 'Free Revive',
@@ -377,7 +396,7 @@ class LicenseWiringTest(unittest.TestCase):
         self.assertIsNotNone(match)
         body = match.group(1)
         gate = body.find('if (!g_LicenseValid)')
-        pages = body.find('g_SelectedPage == 0')
+        pages = body.find('DrawFeaturePage')
         self.assertNotEqual(gate, -1, 'license gate missing')
         self.assertNotEqual(pages, -1, 'feature pages missing')
         self.assertLess(gate, pages, 'feature pages must come after the license gate')

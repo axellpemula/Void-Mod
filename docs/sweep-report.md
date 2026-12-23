@@ -125,13 +125,13 @@ Asumsi yang dicatat (keputusan paling konservatif + dokumentasi):
 
 ## Hasil assertion (lokal, 2026-12-22)
 
-`python3 tests/test_dump_features.py` → **21/21 lulus**, meliputi:
+`python3 tests/test_dump_features.py` → **28/28 lulus** (termasuk `test_settings_page_and_config` baru), meliputi:
 
 1. 32 target: signature match **tepat 1 baris**, kelas sesuai, RVA ada di `native_imgui.cpp`.
 2. Anti-fabricasi: semua hex yang dipakai `InstallValueHook`/`MakePatch`/`getAbsoluteAddress` ada di `dump.cs`.
 3. Gap ketiga `MakePatch` ≥ 16 byte (172/280/24).
 4. Field `_isPlayerTank` = 0x44 ada di `dump.cs:34947` dan dipakai sebagai gate.
-5. Menu: 5 halaman + 15 label fitur ada; tidak ada sisa Subway (Jump No Limit, SYBO, Power-ups, ...); tidak ada label UI berisi RVA/il2cpp.
+5. Menu: 6 halaman (termasuk Settings) + 15 label fitur + label Settings ada; tidak ada sisa Subway (Jump No Limit, SYBO, Power-ups, ...); tidak ada label UI berisi RVA/il2cpp.
 6. Wiring lisensi: `LicenseClient.java` tanpa literal (endpoint/slug/key), 4× `nativeLicenseConfig`, `LicenseNative.cpp` berisi `OBFUSCATE` untuk keempat material, `RegisterLicenseNatives(env)` dipanggil dari `JNI_OnLoad`, `LicenseClient` tidak mendeklarasikan native method, manifest tanpa LAUNCHER, proguard/gradle sesuai spesifikasi, `DisableLicensedFeatures` me-reset 27 flag + 16 patch + 2 antrean, gate `g_LicenseValid` berada sebelum blok halaman fitur; auto-save key (`PREF_KEY`/`saveKey`) + grace transient (`responseParsed`/`definitive`/`RETRY_MS`) ter-assert; offset auto-aim `kTankCheatAutoAimOffset = 0x212` cocok `dump.cs:9691`.
 7. Harness g++ (badan hook asli dikompilasi terhadap mock): bypass `ApplyHit` (disabled → damage diteruskan; enabled+pemain → 0; enabled+musuh → diteruskan), antrean wallet (`ChangeCurrency(delta)` + drain + re-read + guard re-entransi), kelipatan XP (positif ×N, negatif lewat, clamp INT_MAX), kelipatan Damage (gate pemain), `CooldownTurns` → 0 saat aktif / nilai asli saat nonaktif.
 
@@ -306,6 +306,20 @@ menggandakan dengan field yang sudah disinkronkan.
 
 Verifikasi: `tests/test_dump_features.py` **27/27** (harness field-sync
 Damage, cakupan auto-save, wiring); `git diff --check` bersih.
+
+## Perbaikan rilis 5 (redesign UI total + halaman Settings)
+
+Permintaan user: bangun ulang tampilan ImGui total (modern, bukan sekadar ganti warna) + menu Settings (skala menu, skala gelembung, warna tema, Config import/export).
+
+1. **Sistem desain baru** (`native_imgui.cpp`): semua dimensi lewat `U(x) = x × density × menuScale`; palet `Theme` turunan dari satu warna aksen (`ApplyAccent`); `ApplyUiStyle()` membangun ulang style (rounding 14/12/10, WindowPadding (0,0), `ScaleAllSizes`, `FontScaleMain/Dpi`) hanya saat skala berubah — warna diterapkan tiap frame agar edit tema langsung terlihat.
+2. **Widget kustom**: `ToggleRow` (track pill 44×24 + knob, hover halus, redup via `DisabledAlpha`), `CardBegin/CardEnd` (kartu rounded via `ImDrawListSplitter` 2-channel: latar+border di belakang konten), `NavigationItem` (pill + bar aksen), `AccentButton`. `PatchGroupCheckbox` dipertahankan verbatim (kontrak gate lisensi).
+3. **Chrome menu**: jendela `NoTitleBar|NoMove` + title bar custom (hairline gradien aksen, drag via invisible button, emblem, "VOID MOD", chip FPS, chip lisensi LIFETIME/tanggal/countdown, tombol X); sidebar rail `U(112)` di layar lebar, chip nav 2–3 kolom bila lebar < `U(580)`; layar lisensi (input key + Paste/Login) tetap di posisi gate yang sama.
+4. **Bubble baru**: squircle gradien vertikal aksen→gelap, ring pulse `sin`, emblem split-V; skala terpisah `g_BubbleScale` (0.50–2.00×).
+5. **Halaman Settings** (indeks 5): Tampilan — slider `Menu Scale` (0.70–1.50) + `Bubble Scale`; Tema — 5 preset + `ColorEdit3` kustom; Config — `Export Config` / `Import Config` / `Reset Defaults` (reset memanggil `DisableLicensedFeatures()`).
+6. **Config via clipboard**: `SerializeConfig()` (semua state fitur + settings) → JNI `nativeConfigAction/Text` → Java `copyToClipboard`; import: Java `readClipboard` → `nativeConfigImport` → `ApplyConfig` (tolak tanpa header `voidmod=1`; JNI cek `g_LicenseValid` lagi). Persist ke disk **hanya settings** (`voidmod.cfg` sibling `imgui.ini`: menuScale/bubbleScale/accent), simpan tertunda 1 detik — fitur tidak pernah ditulis ke disk (anti-bypass lisensi).
+7. **Kontrak dijaga**: urutan gate lisensi identik (`if (!g_LicenseValid)` sebelum `DrawFeaturePage`); semua label 15 fitur + 6 halaman; anti-leftover; harness kompilasi hook tetap lulus.
+
+**Verifikasi lokal:** `python3 tests/test_dump_features.py` → **28/28**; `g++ -fsyntax-only -std=c++17 -Wall -Wextra` terhadap imgui/KittyMemory/CustomHook asli + stub Android (jni.h, android/log.h, android/keycodes.h, GLES3/gl3.h) → 0 error, 0 warning dari file utama; `git diff --check` bersih. `dump.cs`, `jni/imgui`, `KittyMemory`, `CustomHook`, `Includes/`, compileSdk/AGP/NDK tidak disentuh.
 
 ## Sisa risiko
 

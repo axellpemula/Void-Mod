@@ -13,6 +13,12 @@ Build 100% lewat GitHub Actions; APK final adalah gabungan base APK game + mod
 | Match | Turn Time, No Wind, Bot Accuracy |
 | Economy | Set Coins, Set Gems, Free Chest, XP Boost |
 | Misc | No Ads (interstitial + rewarded + banner) |
+| Settings | Menu Scale (0.70-1.50x), Bubble Scale (0.50-2.00x), tema warna (5 preset + kustom), Export/Import Config (via clipboard), Reset Defaults |
+
+Catatan Config: `Export Config` menyalin seluruh state fitur + setelan ke clipboard;
+`Import Config` membaca clipboard dan menerapkannya kembali. Hanya setelan
+(skala + warna) yang disimpan ke disk (`voidmod.cfg`), state fitur tidak pernah
+ditulis ke penyimpanan.
 
 Fitur PvP/online bersifat **client-only** - state yang dipegang server (saldo,
 XP, giliran, damage hasil hitung ulang) tetap menang. Instalasi hook/patch
