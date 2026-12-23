@@ -1125,11 +1125,6 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
     // none of those values ever exist as strings in classes.dex.
     static native String nativeLicenseConfig(int index);
 
-    // Registered from JNI_OnLoad (RegisterNatives) - not an exported Java_*
-    // symbol. LicenseClient reads endpoint/slug/version/key through this so
-    // none of those values ever exist as strings in classes.dex.
-    static native String nativeLicenseConfig(int index);
-
     private static native void nativeInit(
             long viewId, float density, String iniPath,
             boolean transparentOverlay, boolean transparentSurface);
