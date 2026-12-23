@@ -99,10 +99,16 @@ template <typename T> struct ValueHook {
 // (dump.cs:807838 SIZE = 4).
 // ---------------------------------------------------------------------------
 
-// Player page: local FallGirl field sync from the movement tick.
+// Player page: local FallGirl + PhysicsBody3D field sync from the tick.
 ValueHook<float> g_MoveSpeed(1.0f);  // dump.cs:294305 FallGirl.MaxSpeed 0x118
 ValueHook<bool> g_NoStun(false);     // dump.cs:294334 FallGirl.Stunned 0x94
 ValueHook<bool> g_Godmode(false);    // dump.cs:294286 FallGirl.Invincible 0x5C
+ValueHook<float> g_JumpHeight(1.0f); // dump.cs:294298 FallGirl.JumpImpulse 0x100
+ValueHook<bool> g_InfinityJump(false); // dump.cs:294267 FallGirl.CoyoteFrame 0x8
+ValueHook<bool> g_LowGravity(false); // dump.cs:806537 PhysicsBody3D gravity 0x10
+ValueHook<float> g_Fly(2.0f);        // dump.cs:806548 PhysicsBody3D.Velocity 0x88
+ValueHook<float> g_DashBoost(1.0f);  // dump.cs:294271 FallGirl.DashPower 0xD8
+ValueHook<bool> g_SlowFall(false);   // dump.cs:806548 PhysicsBody3D.Velocity 0x88
 
 // Capture-only hooks (never enabled): raw install results chain feature
 // availability in FinalizeAvailability.
@@ -214,19 +220,42 @@ template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, 
 void RunQueuedActions(); // defined at the end of this section
 void TryCaptureLocal();  // defined in the capture section
 
-// --- Mobility sync: FallGirl field writes from the movement tick -----------
-// FallGirl component offsets (class dump.cs:294252): MaxSpeed FP8 at 0x118
-// (dump.cs:294305), Invincible QBoolean4 at 0x5C (dump.cs:294286),
+// --- Mobility sync: FallGirl + PhysicsBody3D field writes from the tick ----
+// FallGirl component offsets (class dump.cs:294252): MaxSpeed FP8 0x118
+// (dump.cs:294305), SpeedMultiplier FP8 0x140 (dump.cs:294323),
+// MaxSpeedMultiplier FP8 0x120 (dump.cs:294306), Acceleration FP8 0xC0
+// (dump.cs:294258), JumpImpulse FP8 0x100 (dump.cs:294298), JumpTimer FP8
+// 0x108 (dump.cs:294299), CoyoteFrame int 0x8 (dump.cs:294267), DashPower
+// FP8 0xD8 (dump.cs:294271), AllowDash QBoolean4 0x48 (dump.cs:294259),
+// CanDash 0x4C (dump.cs:294262), Invincible 0x5C (dump.cs:294286),
 // StunEffectActive 0x90 / Stunned 0x94 (dump.cs:294328 / dump.cs:294334),
-// StunEffectTimer FP8 0x158 / StunTimer FP8 0x160 (dump.cs:294330 / dump.cs:294333).
-// MovementFilter (dump.cs:333316): FallGirl* fg at 0x20 (dump.cs:333323).
+// StunEffectTimer 0x158 / StunTimer 0x160 (dump.cs:294330 / dump.cs:294333).
+// MovementFilter (dump.cs:333316): PhysicsBody3D* b at 0x10 (dump.cs:333321),
+// FallGirl* fg at 0x20 (dump.cs:333323).
+// PhysicsBody3D (SIZE 184, dump.cs:806524): _gravityScaleRawInt int 0x10
+// (dump.cs:806537), Velocity FPVector3 0x88 (dump.cs:806548; Y at +8,
+// FPVector3 Y 0x8 dump.cs:1005828).
 constexpr std::uintptr_t kFallGirlMaxSpeedOffset = 0x118;
+constexpr std::uintptr_t kFallGirlSpeedMultiplierOffset = 0x140;
+constexpr std::uintptr_t kFallGirlMaxSpeedMultiplierOffset = 0x120;
+constexpr std::uintptr_t kFallGirlAccelerationOffset = 0xC0;
+constexpr std::uintptr_t kFallGirlJumpImpulseOffset = 0x100;
+constexpr std::uintptr_t kFallGirlJumpTimerOffset = 0x108;
+constexpr std::uintptr_t kFallGirlCoyoteFrameOffset = 0x8;
+constexpr std::uintptr_t kFallGirlDashPowerOffset = 0xD8;
+constexpr std::uintptr_t kFallGirlAllowDashOffset = 0x48;
+constexpr std::uintptr_t kFallGirlCanDashOffset = 0x4C;
 constexpr std::uintptr_t kFallGirlInvincibleOffset = 0x5C;
 constexpr std::uintptr_t kFallGirlStunEffectActiveOffset = 0x90;
 constexpr std::uintptr_t kFallGirlStunnedOffset = 0x94;
 constexpr std::uintptr_t kFallGirlStunEffectTimerOffset = 0x158;
 constexpr std::uintptr_t kFallGirlStunTimerOffset = 0x160;
+constexpr std::uintptr_t kFilterBodyOffset = 0x10;       // PhysicsBody3D*
 constexpr std::uintptr_t kFilterFallGirlOffset = 0x20;
+constexpr std::uintptr_t kBodyGravityScaleOffset = 0x10; // int raw
+constexpr std::uintptr_t kBodyVelocityYOffset = 0x90;    // Velocity.Y FP8
+constexpr long long kRawOne = 65536;                     // FP RAW_ONE
+constexpr long long kSlowFallCapRaw = 65536;             // 1.0 unit/tick
 
 // Pristine values are saved on first sight per FallGirl instance and only
 // restored for fields this mod actually rewrote (dirty flags) - a value the
@@ -234,17 +263,40 @@ constexpr std::uintptr_t kFilterFallGirlOffset = 0x20;
 struct FallGirlSyncState {
     void* fg = nullptr;
     long long maxSpeedRaw = 0;
+    long long speedMultiplierRaw = 0;
+    long long maxSpeedMultiplierRaw = 0;
+    long long accelerationRaw = 0;
+    long long jumpImpulseRaw = 0;
+    long long jumpTimerRaw = 0;
+    int coyoteFrame = 0;
+    long long dashPowerRaw = 0;
+    int allowDash = 0;
+    int canDash = 0;
     int invincible = 0;
     int stunEffectActive = 0;
     int stunned = 0;
     long long stunEffectTimerRaw = 0;
     long long stunTimerRaw = 0;
     bool saved = false;
-    bool speedDirty = false;
+    bool speedDirty = false;   // MaxSpeed + SpeedMultiplier + Accel family
+    bool jumpHeightDirty = false;
+    bool infinityDirty = false;
+    bool dashDirty = false;
     bool stunDirty = false;
     bool godDirty = false;
 };
 FallGirlSyncState g_FallGirlSync; // game thread only
+
+// PhysicsBody3D pristine state (gravity scale is config-like: save once and
+// restore on disable; Velocity writes are live sim state and are not
+// restored - the sim rewrites them every step once a toggle stops).
+struct BodySyncState {
+    void* body = nullptr;
+    int gravityScaleRaw = 0;
+    bool saved = false;
+    bool gravityDirty = false;
+};
+BodySyncState g_BodySync; // game thread only
 
 static long long ReadI64(const unsigned char* base, std::uintptr_t off) {
     long long v = 0;
@@ -277,20 +329,87 @@ void SyncFallGirlFields(void* fg) {
         g_FallGirlSync.stunned = ReadI32(p, kFallGirlStunnedOffset);
         g_FallGirlSync.stunEffectTimerRaw = ReadI64(p, kFallGirlStunEffectTimerOffset);
         g_FallGirlSync.stunTimerRaw = ReadI64(p, kFallGirlStunTimerOffset);
+        g_FallGirlSync.speedMultiplierRaw =
+            ReadI64(p, kFallGirlSpeedMultiplierOffset);
+        g_FallGirlSync.maxSpeedMultiplierRaw =
+            ReadI64(p, kFallGirlMaxSpeedMultiplierOffset);
+        g_FallGirlSync.accelerationRaw = ReadI64(p, kFallGirlAccelerationOffset);
+        g_FallGirlSync.jumpImpulseRaw = ReadI64(p, kFallGirlJumpImpulseOffset);
+        g_FallGirlSync.jumpTimerRaw = ReadI64(p, kFallGirlJumpTimerOffset);
+        g_FallGirlSync.coyoteFrame = ReadI32(p, kFallGirlCoyoteFrameOffset);
+        g_FallGirlSync.dashPowerRaw = ReadI64(p, kFallGirlDashPowerOffset);
+        g_FallGirlSync.allowDash = ReadI32(p, kFallGirlAllowDashOffset);
+        g_FallGirlSync.canDash = ReadI32(p, kFallGirlCanDashOffset);
         g_FallGirlSync.saved = true;
     }
-    // Move Speed: raise the movement cap (pristine x slider) while enabled.
+    // Move Speed: one slider scales the whole speed family (cap, runtime
+    // multiplier, cap multiplier, acceleration) - no second speed feature.
     if (g_MoveSpeed.enabled.load(std::memory_order_relaxed)) {
         const double mult = g_MoveSpeed.value.load(std::memory_order_relaxed);
-        const long long target =
-            (long long)((double)g_FallGirlSync.maxSpeedRaw * mult);
-        if (ReadI64(p, kFallGirlMaxSpeedOffset) != target) {
-            WriteI64(p, kFallGirlMaxSpeedOffset, target);
-            g_FallGirlSync.speedDirty = true;
+        const struct { std::uintptr_t off; long long pristine; } speedFields[] = {
+            {kFallGirlMaxSpeedOffset, g_FallGirlSync.maxSpeedRaw},
+            {kFallGirlSpeedMultiplierOffset, g_FallGirlSync.speedMultiplierRaw},
+            {kFallGirlMaxSpeedMultiplierOffset,
+             g_FallGirlSync.maxSpeedMultiplierRaw},
+            {kFallGirlAccelerationOffset, g_FallGirlSync.accelerationRaw},
+        };
+        for (const auto& f : speedFields) {
+            const long long target = (long long)((double)f.pristine * mult);
+            if (ReadI64(p, f.off) != target) WriteI64(p, f.off, target);
         }
+        g_FallGirlSync.speedDirty = true;
     } else if (g_FallGirlSync.speedDirty) {
         WriteI64(p, kFallGirlMaxSpeedOffset, g_FallGirlSync.maxSpeedRaw);
+        WriteI64(p, kFallGirlSpeedMultiplierOffset,
+                 g_FallGirlSync.speedMultiplierRaw);
+        WriteI64(p, kFallGirlMaxSpeedMultiplierOffset,
+                 g_FallGirlSync.maxSpeedMultiplierRaw);
+        WriteI64(p, kFallGirlAccelerationOffset, g_FallGirlSync.accelerationRaw);
         g_FallGirlSync.speedDirty = false;
+    }
+    // Jump Height: scale the jump impulse (pristine x slider).
+    if (g_JumpHeight.enabled.load(std::memory_order_relaxed)) {
+        const double mult = g_JumpHeight.value.load(std::memory_order_relaxed);
+        const long long target =
+            (long long)((double)g_FallGirlSync.jumpImpulseRaw * mult);
+        if (ReadI64(p, kFallGirlJumpImpulseOffset) != target)
+            WriteI64(p, kFallGirlJumpImpulseOffset, target);
+        g_FallGirlSync.jumpHeightDirty = true;
+    } else if (g_FallGirlSync.jumpHeightDirty) {
+        WriteI64(p, kFallGirlJumpImpulseOffset, g_FallGirlSync.jumpImpulseRaw);
+        g_FallGirlSync.jumpHeightDirty = false;
+    }
+    // Infinity Jump (safe coyote variant, no extra hook): hold the coyote
+    // window and the jump cooldown at zero so a press is allowed mid-air;
+    // restore pristine once on disable.
+    if (g_InfinityJump.enabled.load(std::memory_order_relaxed)) {
+        if (ReadI32(p, kFallGirlCoyoteFrameOffset) != 0)
+            WriteI32(p, kFallGirlCoyoteFrameOffset, 0);
+        if (ReadI64(p, kFallGirlJumpTimerOffset) != 0)
+            WriteI64(p, kFallGirlJumpTimerOffset, 0);
+        g_FallGirlSync.infinityDirty = true;
+    } else if (g_FallGirlSync.infinityDirty) {
+        WriteI32(p, kFallGirlCoyoteFrameOffset, g_FallGirlSync.coyoteFrame);
+        WriteI64(p, kFallGirlJumpTimerOffset, g_FallGirlSync.jumpTimerRaw);
+        g_FallGirlSync.infinityDirty = false;
+    }
+    // Dash Boost: scale DashPower and hold dash availability while enabled.
+    if (g_DashBoost.enabled.load(std::memory_order_relaxed)) {
+        const double mult = g_DashBoost.value.load(std::memory_order_relaxed);
+        const long long target =
+            (long long)((double)g_FallGirlSync.dashPowerRaw * mult);
+        if (ReadI64(p, kFallGirlDashPowerOffset) != target)
+            WriteI64(p, kFallGirlDashPowerOffset, target);
+        if (ReadI32(p, kFallGirlAllowDashOffset) != 1)
+            WriteI32(p, kFallGirlAllowDashOffset, 1);
+        if (ReadI32(p, kFallGirlCanDashOffset) != 1)
+            WriteI32(p, kFallGirlCanDashOffset, 1);
+        g_FallGirlSync.dashDirty = true;
+    } else if (g_FallGirlSync.dashDirty) {
+        WriteI64(p, kFallGirlDashPowerOffset, g_FallGirlSync.dashPowerRaw);
+        WriteI32(p, kFallGirlAllowDashOffset, g_FallGirlSync.allowDash);
+        WriteI32(p, kFallGirlCanDashOffset, g_FallGirlSync.canDash);
+        g_FallGirlSync.dashDirty = false;
     }
     // No Stun: keep stun state clear while enabled; restore pristine once on
     // disable - the game manages stun again from there.
@@ -324,8 +443,44 @@ void SyncFallGirlFields(void* fg) {
     }
 }
 
-// MovementFilter gate: only the local player's FallGirl is touched. EntityRef
-// is 8 raw bytes at filter+0x0 (dump.cs:802698); FallGirl* at filter+0x20.
+// PhysicsBody3D writes: fly drives Velocity.Y up (no restore - sim state),
+// low gravity zeroes the gravity scale (config-like: restored once), slow
+// fall clamps downward speed to a terminal cap.
+void SyncBodyFields(void* body) {
+    if (!body) return;
+    unsigned char* p = static_cast<unsigned char*>(body);
+    if (g_BodySync.body != body) {
+        g_BodySync = BodySyncState{};
+        g_BodySync.body = body;
+    }
+    if (!g_BodySync.saved) {
+        g_BodySync.gravityScaleRaw = ReadI32(p, kBodyGravityScaleOffset);
+        g_BodySync.saved = true;
+    }
+    const bool flyOn = g_Fly.enabled.load(std::memory_order_relaxed);
+    const bool lowGOn = g_LowGravity.enabled.load(std::memory_order_relaxed);
+    const bool slowOn = g_SlowFall.enabled.load(std::memory_order_relaxed);
+    if (flyOn || lowGOn) {
+        if (ReadI32(p, kBodyGravityScaleOffset) != 0)
+            WriteI32(p, kBodyGravityScaleOffset, 0);
+        g_BodySync.gravityDirty = true;
+    } else if (g_BodySync.gravityDirty) {
+        WriteI32(p, kBodyGravityScaleOffset, g_BodySync.gravityScaleRaw);
+        g_BodySync.gravityDirty = false;
+    }
+    if (flyOn) {
+        const double up = g_Fly.value.load(std::memory_order_relaxed);
+        WriteI64(p, kBodyVelocityYOffset, (long long)(up * (double)kRawOne));
+    } else if (slowOn) {
+        const long long vy = ReadI64(p, kBodyVelocityYOffset);
+        if (vy < -kSlowFallCapRaw)
+            WriteI64(p, kBodyVelocityYOffset, -kSlowFallCapRaw);
+    }
+}
+
+// MovementFilter gate: only the local player's body is touched. EntityRef is
+// 8 raw bytes at filter+0x0 (dump.cs:802698); PhysicsBody3D* at filter+0x10
+// (dump.cs:333321); FallGirl* at filter+0x20 (dump.cs:333323).
 void SyncLocalFallGirl(void* filter) {
     if (!filter) return;
     if (!g_LocalCaptured.load(std::memory_order_acquire)) {
@@ -338,7 +493,11 @@ void SyncLocalFallGirl(void* filter) {
     void* fg = nullptr;
     std::memcpy(&fg, static_cast<unsigned char*>(filter) + kFilterFallGirlOffset,
                 sizeof(void*));
+    void* body = nullptr;
+    std::memcpy(&body, static_cast<unsigned char*>(filter) + kFilterBodyOffset,
+                sizeof(void*));
     if (fg) SyncFallGirlFields(fg);
+    SyncBodyFields(body);
 }
 
 // --- Runtime captures -------------------------------------------------------
@@ -419,6 +578,7 @@ void ResetRoundCaptures() {
     g_EliminateFired.store(-1, std::memory_order_release);
     g_QualifyFired.store(0, std::memory_order_release);
     g_FallGirlSync = FallGirlSyncState{}; // re-save pristine next round
+    g_BodySync = BodySyncState{};
 }
 
 // --- Detours ----------------------------------------------------------------
@@ -583,6 +743,12 @@ void FinalizeAvailability() {
     g_MoveSpeed.available = stateChain && g_MovementProbe.installed;
     g_NoStun.available = g_MoveSpeed.available;
     g_Godmode.available = g_MoveSpeed.available;
+    g_JumpHeight.available = g_MoveSpeed.available;
+    g_InfinityJump.available = g_MoveSpeed.available;
+    g_LowGravity.available = g_MoveSpeed.available;
+    g_Fly.available = g_MoveSpeed.available;
+    g_DashBoost.available = g_MoveSpeed.available;
+    g_SlowFall.available = g_MoveSpeed.available;
 }
 
 // A full-width, touch-sized control. The native ImGui item owns interaction;
@@ -680,6 +846,12 @@ void DisableLicensedFeatures() {
     g_MoveSpeed.enabled = false;
     g_NoStun.enabled = false;
     g_Godmode.enabled = false;
+    g_JumpHeight.enabled = false;
+    g_InfinityJump.enabled = false;
+    g_LowGravity.enabled = false;
+    g_Fly.enabled = false;
+    g_DashBoost.enabled = false;
+    g_SlowFall.enabled = false;
     // Round action queue: a queued press must not survive a license change.
     g_EliminatePending.store(0, std::memory_order_release);
     g_QualifyPending.store(0, std::memory_order_release);
@@ -852,6 +1024,12 @@ void RenderUI() {
     // Player page: local movement and survivability field sync.
     if (g_SelectedPage == 0) {
         FloatHookControl("Move Speed", "##movespeed", g_MoveSpeed, 1.0f, 3.0f);
+        FloatHookControl("Jump Height", "##jumpheight", g_JumpHeight, 1.0f, 5.0f);
+        BoolHookControl("Infinity Jump", g_InfinityJump);
+        BoolHookControl("Low Gravity", g_LowGravity);
+        FloatHookControl("Fly", "##fly", g_Fly, 1.0f, 5.0f);
+        FloatHookControl("Dash Boost", "##dashboost", g_DashBoost, 1.0f, 3.0f);
+        BoolHookControl("Slow Fall", g_SlowFall);
         BoolHookControl("No Stun", g_NoStun);
         BoolHookControl("Godmode", g_Godmode);
         if (!g_LocalCaptured.load(std::memory_order_relaxed))

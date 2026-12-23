@@ -92,7 +92,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/dexscan" && mkdir -p "$RUNNER_TEMP/dexscan"
           unzip -o -j "$apk" 'classes*.dex' -d "$RUNNER_TEMP/dexscan" > /dev/null
           bad=""
-          for pat in 'xlooppanelid.vercel.app' '/api/validate' 'MCowBQYDK2Vw' 'tankstars' 'LicenseClient'; do
+          for pat in 'xlooppanelid.vercel.app' '/api/validate' 'MCowBQYDK2Vw' 'tankstars' 'stumble-guys' 'LicenseClient'; do
             if strings "$RUNNER_TEMP/dexscan"/*.dex | grep -Fq -- "$pat"; then
               bad="$bad [$pat]"
             fi
