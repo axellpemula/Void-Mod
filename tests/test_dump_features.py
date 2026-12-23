@@ -1,10 +1,10 @@
-"""Validate Tank Stars targets, menu labels and license wiring against dump.cs.
+"""Validate Stumble Guys targets, menu labels and license wiring against dump.cs.
 
-Every hooked/patched RVA in native_imgui.cpp must resolve to exactly one
-method in dump.cs with the expected class and signature; every MakePatch RVA
-must have a gap of at least 16 bytes to the next method; the menu must expose
-the Tank Stars feature set (no Subway Surfers leftovers); and the license
-material must be wired through the native getter without any dex literal.
+Every hooked RVA in native_imgui.cpp must resolve to exactly one method in
+dump.cs with the expected class and signature and a gap of at least 16 bytes
+to the next method; the menu must expose the Stumble Guys feature set (no
+Tank Stars leftovers); and the license material must be wired through the
+native getter without any dex literal.
 """
 import pathlib
 import re
@@ -16,79 +16,23 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # (class, signature, rva-hex) - verified one-line matches in dump.cs.
 TARGETS = [
-    ('TankHealth', 'public int get_HealthPoints()', '50F19F4'),
-    ('Tank', 'public int get_HealthPoints()', '52AD870'),
-    ('TankHealth', 'public int get_MaxHealthPoints()', '50F542C'),
-    ('Tank', 'public int get_MaxHealthPoints()', '52AD858'),
-    ('TankHealth', 'public int ApplyHit(int damage, DamageInfo damageInfo)', '50F54AC'),
-    ('Tank', 'public bool get_IsPlayerTank()', '52ADCFC'),
-    ('Tank', 'public float get_DamageMultiplier()', '52AD6B4'),
-    ('LevelManager', 'public float get_EnemyDamageMultiplier()', '51B7C44'),
-    ('Tank', 'public bool get_IsCheatAutoAimEnabled()', '52AF46C'),
-    ('Tank', 'public bool get_IsReadyForShot()', '52AF20C'),
-    ('WeaponMatchRules', 'public int get_CooldownTurns()', '5254A48'),
-    ('WeaponMatchRules', 'public int get_StartCooldownTurns()', '5254A40'),
-    ('ProgressiveWeaponLoadoutSlotState', 'public int get_RemainingCooldownTurns()', '520C08C'),
-    ('ProgressiveWeaponLoadoutSlotState', 'public bool get_IsCooldownFinished()', '520C09C'),
-    ('LegacyWeaponLoadoutSlotState', 'public int get_AvailableShotsCount()', '5210E30'),
-    ('Tank', 'public float get_WeaponMaxSpeed()', '52AD6C4'),
-    ('ArenaLevelTimer', 'public float get_RemainingTurnTime()', '520693C'),
-    ('LevelTimer', 'public float get_CurrentTimerTime()', '52079F8'),
-    ('CommonLevelSettings', 'public float get_TimerDuration()', '5246734'),
-    ('LevelWeatherManager', 'public float get_WindVelocity()', '51F11DC'),
-    ('MovementsPhysics', 'public float get_WindVelocity()', '539E554'),
-    ('LevelContext', 'public float get_WindVelocity()', '5246B10'),
-    ('AccuracyDynamicDifficultyService', 'public float get_CurrentBotAccuracy()', '522B76C'),
-    ('DynamicDifficultyData', 'public float get_CurrentBotAccuracy()', '52300D8'),
-    ('CoinsWallet', 'public int Get()', '511DD98'),
-    ('CoinsWallet', 'private void ChangeCurrency(int amount)', '511DD64'),
-    ('GemsWallet', 'public int Get()', '511E058'),
-    ('GemsWallet', 'private void ChangeCurrency(int amount)', '511E024'),
-    ('ProposalManager', 'public bool get_IsTimerChestAvailable()', '51BB2D0'),
-    ('ProposalManager', 'public TimeSpan get_TimerChestTimeNeed()', '51BB37C'),
-    ('UserProgressionService', 'public void ChangeExperience(int delta)', '53B13CC'),
-    ('AdvertisingAccessPolicy', 'public bool get_CanShowInterstitial()', '516D750'),
-    # No Ads group: policy flags, manager gates and SDK entry points.
-    ('AdvertisingAccessPolicy', 'public bool get_IsAdsDisabled()', '516D65C'),
-    ('AdvertisingAccessPolicy', 'public bool get_IsNoAdsActive()', '516D690'),
-    ('AdvertisingAccessPolicy', 'public bool get_CanShowRewarded()', '516D768'),
-    ('AdvertisingManager', 'private bool CanShowAd(AdModule module)', '516E1A4'),
-    ('AdvertisingManager', 'public bool IsVideoAvailable()', '516E578'),
-    ('AdvertisingNecessaryGameData', 'public bool get_IsNoAdsActive()', '5172144'),
-    ('MaxSdkAndroid', 'public static bool IsInterstitialReady(string adUnitIdentifier)', '48ADCC8'),
-    ('MaxSdkAndroid', 'public static void ShowInterstitial(string adUnitIdentifier, string placement, string customData)', '48ADDE8'),
-    ('MaxSdkAndroid', 'public static bool IsRewardedAdReady(string adUnitIdentifier)', '48AE170'),
-    ('MaxSdkAndroid', 'public static void ShowRewardedAd(string adUnitIdentifier, string placement, string customData)', '48AE290'),
-    ('BannerClient', 'public void ShowBannerView()', '4847434'),
-    ('BannerClient', 'public virtual void LoadAd(AdRequest request)', '4846428'),
-    ('AdManagerBannerClient', 'public override void LoadAd(AdRequest request)', '483EA90'),
-    # Battle cheats: instant win via the game's own CheatProvider + enemy
-    # kill through TankHealth.set_HealthPoints (DebugTool capture hooks).
-    ('CheatProvider', 'public void WinLevel()', '53CA004'),
-    ('TankHealth', 'public void set_HealthPoints(int value)', '50F5360'),
-    ('DebugTool', 'public void EnableTouchSequence()', '2B29D78'),
-    ('DebugTool', 'private void InitCheatProvider()', '2B2A980'),
-    ('DebugTool', 'private void OnSequenceCompleted()', '2B2B108'),
-    ('DebugTool', 'private void OnButtonClicked(Corner corner)', '2B2B06C'),
-    # Collection cheats (CheatProvider, menu context).
-    ('CheatProvider', 'private void UnlockTanks()', '53D1D48'),
-    ('CheatProvider', 'private void GiveTankCards()', '53D2BE0'),
-    ('CheatProvider', 'private void GiveWeaponCards()', '53D2F98'),
+    ('GameManager', 'private void OnGameplayStateChanged(EventOnGameplayStateChanged e)',
+     '3130898'),
+    ('MovementSystem', 'public override void Update(Frame f, ref MovementFilter filter)',
+     '4A49270'),
+    ('FallGirlPlayerData', 'public void SetGameState(PlayerGameState gameState, Frame frame)',
+     '4B6CAC8'),
+    ('FallGirlPlayerData', 'public bool IsPlaying()', '4B6CB18'),
+    ('MovementSystem',
+     'public static bool ShouldUseAiMovement(FallGirlPlayerData* fallGirlPlayerData)',
+     '4A4BB70'),
+    ('GameTargetManager', 'public void EliminatePlayer(PlayerRef playerRef)', '3133B34'),
 ]
 
-# Every flag DisableLicensedFeatures must reset (UI states, shadows, queues,
-# patch toggles) - losing the license must leave no cheat behind.
+# Every flag DisableLicensedFeatures must reset (UI states + queue): losing
+# the license must leave no cheat behind.
 LICENSE_RESET_FLAGS = [
-    'g_TankHP', 'g_TankHPTankShadow', 'g_TankMaxHPShadow', 'g_TankMaxHPTankShadow',
-    'g_ApplyHit', 'g_PlayerTankProbe', 'g_DamageMult', 'g_EnemyDamage',
-    'g_AutoAim', 'g_ReadyShot',
-    'g_CooldownTurns', 'g_CooldownStart', 'g_RemainingCooldown', 'g_CooldownFinished',
-    'g_Shots', 'g_ShotSpeed',
-    'g_TurnRemaining', 'g_CurrentTimer', 'g_TimerDuration',
-    'g_NoWind', 'g_WindPhysics', 'g_WindContext',
-    'g_BotAccuracySvc', 'g_BotAccuracyData',
-    'g_MoveSpeed', 'g_InfiniteFuel',
-    'g_WalletCoinsHook', 'g_WalletGemsHook', 'g_XpBoost',
+    'g_MoveSpeed', 'g_NoStun', 'g_Godmode',
 ]
 
 
@@ -124,12 +68,11 @@ class DumpTargetsTest(unittest.TestCase):
                 self.assertIn(f'0x{rva}', self.native)
 
     def test_every_native_rva_exists_in_dump(self):
-        """Anti-fabrication: any hex RVA used for hooks/patches/direct calls
+        """Anti-fabrication: any hex RVA used for hooks or direct calls
         must exist in dump.cs."""
         used = set()
         for pattern in (
             r'InstallValueHook\([^,]+,\s*(0x[0-9A-Fa-f]+)',
-            r'(?:MakePatch|RetryPatch)\((0x[0-9A-Fa-f]+)',
             r'getAbsoluteAddress\("libil2cpp\.so",\s*(0x[0-9A-Fa-f]+)\)',
         ):
             used.update(re.findall(pattern, self.native))
@@ -139,11 +82,14 @@ class DumpTargetsTest(unittest.TestCase):
             with self.subTest(rva=rva):
                 self.assertIn(rva, dump_rvas, f'{rva} not present in dump.cs')
 
-    def test_patch_gaps_at_least_16_bytes(self):
-        """MakePatch is only safe when the next method starts >= 16 bytes away."""
-        patch_rvas = [int(r, 16) for r in re.findall(r'(?:MakePatch|RetryPatch)\((0x[0-9A-Fa-f]+)', self.native)]
-        self.assertGreaterEqual(len(patch_rvas), 3, 'expected the 3 Tank Stars patches')
-        for rva in patch_rvas:
+    def test_hook_gaps_at_least_16_bytes(self):
+        """Inline hooks relocate the prologue; a target whose next method
+        starts < 16 bytes away would be clobbered."""
+        hook_rvas = [int(r, 16) for r in
+                     re.findall(r'InstallValueHook\([^,]+,\s*(0x[0-9A-Fa-f]+)', self.native)]
+        self.assertGreaterEqual(len(hook_rvas), 5, 'expected the 5 Stumble Guys hooks')
+        self.assertEqual(len(set(hook_rvas)), len(hook_rvas), 'duplicate hook RVA')
+        for rva in hook_rvas:
             with self.subTest(rva=hex(rva)):
                 self.assertIn(rva, self.rvas, f'{hex(rva)} not in dump.cs')
                 later = [r for r in self.rvas if r > rva]
@@ -151,73 +97,63 @@ class DumpTargetsTest(unittest.TestCase):
                 gap = later[0] - rva
                 self.assertGreaterEqual(
                     gap, 16,
-                    f'{hex(rva)} gap {gap} < 16 - patch would clobber the next prolog')
+                    f'{hex(rva)} gap {gap} < 16 - hook would clobber the next prolog')
 
-    def test_player_field_offset_documented(self):
-        """Field offsets are not RVAs: the player gate reads TankHealth._isPlayerTank
-        at instance offset 0x44 (dump.cs:34947)."""
-        self.assertIn('kTankHealthIsPlayerTankOffset = 0x44', self.native)
-        field_lines = [
-            (i + 1, l) for i, l in enumerate(self.lines)
-            if '_isPlayerTank; // 0x44' in l
-        ]
-        self.assertTrue(field_lines, 'dump.cs must declare _isPlayerTank at 0x44')
-
-    def test_damage_field_sync_wiring(self):
-        """Damage must survive il2cpp inlining the getter: the hook writes
-        Tank.<DamageMultiplier> (dump.cs:9681, offset 0x204) through
-        SyncDamageField at every live player-tank site, and the getter
-        returns the absolute base x slider (never original x slider, which
-        would double with the synced field)."""
-        self.assertIn('kTankDamageMultOffset = 0x204', self.native)
-        self.assertIn('dump.cs:9681', self.native)
-        self.assertIn('void SyncDamageField', self.native)
-        # Every auto-aim sync site must also sync the damage field.
-        self.assertGreaterEqual(self.native.count('SyncDamageField(instance)'), 7)
-        # The getter hook must not compound with the field write.
-        self.assertNotIn('original(instance, method) * g_DamageMult.value',
-                         self.native)
-        self.assertIn('g_DamageSyncBase.load(std::memory_order_relaxed) *', self.native)
+    def test_fallgirl_offsets_documented(self):
+        """Field offsets are not RVAs: the mobility sync writes FallGirl
+        component fields (MaxSpeed 0x118, Invincible 0x5C, stun fields) and
+        reads MovementFilter.fg at 0x20 - every offset is cited to its dump
+        line, and FP/QBoolean sizes come from the dump structs themselves."""
+        for const in ('kFallGirlMaxSpeedOffset = 0x118',
+                      'kFallGirlInvincibleOffset = 0x5C',
+                      'kFallGirlStunEffectActiveOffset = 0x90',
+                      'kFallGirlStunnedOffset = 0x94',
+                      'kFallGirlStunEffectTimerOffset = 0x158',
+                      'kFallGirlStunTimerOffset = 0x160',
+                      'kFilterFallGirlOffset = 0x20'):
+            self.assertIn(const, self.native, f'missing offset constant {const}')
+        for citation in ('dump.cs:294305', 'dump.cs:294286', 'dump.cs:294334',
+                         'dump.cs:294333', 'dump.cs:294328', 'dump.cs:294330',
+                         'dump.cs:333323', 'dump.cs:1006008', 'dump.cs:807838',
+                         'dump.cs:802698', 'dump.cs:802701'):
+            self.assertIn(citation, self.native, f'missing citation {citation}')
+        # Dump ground truth for the cited offsets.
+        self.assertTrue(any('public FP MaxSpeed; // 0x118' in l for l in self.lines))
+        self.assertTrue(any('public QBoolean Invincible; // 0x5C' in l for l in self.lines))
+        self.assertTrue(any('public QBoolean Stunned; // 0x94' in l for l in self.lines))
+        self.assertTrue(any('public FP StunTimer; // 0x160' in l for l in self.lines))
+        self.assertIn('SIZE = 8', self.lines[1006007])   # dump.cs:1006008 FP
+        self.assertIn('SIZE = 4', self.lines[807837])    # dump.cs:807838 QBoolean
 
     def test_install_retry_and_availability_recompute(self):
-        """Hook/patch installs can fail transiently during game boot (mmap,
-        mprotect, unreadable maps) and CustomHook's near-veneer choice varies
-        per launch - that is why a different set of toggles used to stay grey.
+        """Hook installs can fail transiently during game boot (mmap, mprotect,
+        unreadable maps) and CustomHook's near-veneer choice varies per launch.
         Every failure must be queued, retried, and re-chained via
         FinalizeAvailability (raw `installed` flag, not the chained
         `available`)."""
         self.assertIn('g_InstallRetries', self.native)
         self.assertIn('bool installed = false', self.native)
-        self.assertIn('RetryPatch(', self.native)
         self.assertIn('FinalizeAvailability()', self.native)
         self.assertIn('all deferred installs completed', self.native)
-        # Sentinel: the first pass waits until a high RVA is executable.
+        # Sentinel: the first pass waits until the highest hooked RVA is executable.
         self.assertIn('IsExecutableTarget(top, 20)', self.native)
+        self.assertIn('0x4B6CB18', self.native)
         # The chain is recomputed from raw install results (idempotent).
         match = re.search(r'void FinalizeAvailability\(\) \{(.*?)\n\}', self.native, re.S)
         self.assertIsNotNone(match, 'FinalizeAvailability not found')
         body = match.group(1)
-        for group in ('g_TankHP', 'g_CooldownTurns', 'g_TurnRemaining', 'g_NoWind',
-                      'g_BotAccuracySvc', 'g_DamageMult', 'g_AutoAim',
-                      'g_ReadyShot', 'g_ShotSpeed'):
-            self.assertIn(f'{group}.available = {group}.installed', body,
-                          f'{group} chain not recomputed from installed')
+        self.assertIn('const bool stateChain = g_StateProbe.installed;', body)
+        self.assertIn('g_MoveSpeed.available = stateChain && g_MovementProbe.installed;', body)
+        self.assertIn('g_NoStun.available = g_MoveSpeed.available;', body)
+        self.assertIn('g_Godmode.available = g_MoveSpeed.available;', body)
         # Retry loop must run after the first pass and re-chain every round.
         retry_at = self.native.find('for (int round = 0; round < 20')
         self.assertNotEqual(retry_at, -1, 'retry loop missing')
         rechain_at = self.native.find('FinalizeAvailability();', retry_at)
         self.assertNotEqual(rechain_at, -1, 'retry loop must re-chain availability')
-
-    def test_auto_aim_field_offset_documented(self):
-        """Auto aim also writes Tank.<IsCheatAutoAimEnabled> backing field at
-        instance offset 0x212 (dump.cs:9691) - a field offset, not an RVA."""
-        self.assertIn('kTankCheatAutoAimOffset = 0x212', self.native)
-        self.assertIn('SyncAutoAimField', self.native)
-        field_lines = [
-            (i + 1, l) for i, l in enumerate(self.lines)
-            if '<IsCheatAutoAimEnabled>k__BackingField; // 0x212' in l
-        ]
-        self.assertTrue(field_lines, 'dump.cs must declare the auto-aim field at 0x212')
+        # The new game uses hooks only - no constant-return patches remain.
+        self.assertNotIn('RetryPatch(', self.native)
+        self.assertNotIn('MakePatch(', self.native)
 
 
 class MenuTest(unittest.TestCase):
@@ -226,93 +162,97 @@ class MenuTest(unittest.TestCase):
         cls.native = (ROOT / 'app/src/main/jni/native_imgui.cpp').read_text(encoding='utf-8')
 
     def test_pages_present(self):
-        for page in ('Player', 'Weapon', 'Match', 'Economy', 'Misc'):
+        for page in ('Player', 'Round', 'Match', 'Economy', 'Misc'):
             self.assertIn(f'"{page}"', self.native)
 
     def test_feature_labels_present(self):
         labels = [
-            'Tank HP', 'No Damage', 'Damage', 'Enemy Damage',
-            'Auto Aim', 'Ready Shot', 'No Cooldown', 'Shots', 'Shot Speed',
-            'Turn Time', 'No Wind', 'Bot Accuracy',
-            'Free Chest', 'XP Boost', 'No Ads',
-            'Kill Enemies', 'Instant Win',
-            'Infinite Fuel', 'Move Speed', 'Unlock Tanks', 'Give Cards',
+            'Move Speed', 'No Stun', 'Godmode',
+            'Eliminate Opponents', 'Instant Qualify',
         ]
         for label in labels:
             self.assertIn(f'"{label}"', self.native)
 
-    def test_battle_cheats(self):
-        """Match page: enemy kill via TankHealth.set_HealthPoints (0x50F5360,
-        dump.cs:34974) and instant win via CheatProvider.WinLevel (0x53CA004,
-        dump.cs:120075). CheatProvider is captured from DebugTool._cheatProvider
-        (offset 0x30, dump.cs:1109781) through three passthrough hooks."""
-        for rva in ('0x50F5360', '0x53CA004', '0x2B29D78', '0x2B2A980', '0x2B2B108',
-                    '0x53CFB24', '0x53C9E70', '0x2B2B06C'):
-            self.assertIn(rva, self.native, f'missing battle RVA {rva}')
-        for citation in ('dump.cs:34974', 'dump.cs:120075', 'dump.cs:1109781',
-                         'dump.cs:34946', 'dump.cs:716935', 'dump.cs:120142',
-                         'dump.cs:120071', 'dump.cs:1109869'):
+    def test_round_actions(self):
+        """Round page: eliminate opponents through GameTargetManager.
+        EliminatePlayer (0x3133B34, dump.cs:41910) and instant qualify
+        through FallGirlPlayerData.SetGameState (0x4B6CAC8, dump.cs:294499,
+        PlayerGameState.Winner = 1 at dump.cs:277576). GameManager captures
+        _gameTargetManager (dump.cs:41643, offset 0x68) and the local player
+        through GameTargetManager._localUsers (dump.cs:41810, offset 0x20)."""
+        for rva in ('0x3133B34', '0x4B6CAC8'):
+            self.assertIn(rva, self.native, f'missing round-action RVA {rva}')
+        for citation in ('dump.cs:41910', 'dump.cs:41643', 'dump.cs:41810',
+                         'dump.cs:306742', 'dump.cs:277576', 'dump.cs:808090',
+                         'dump.cs:203577', 'dump.cs:294477', 'dump.cs:41670',
+                         'dump.cs:294469'):
             self.assertIn(citation, self.native, f'missing citation {citation}')
-        self.assertIn('CaptureTankHealth', self.native)
-        self.assertIn('g_CheatProvider', self.native)
-        self.assertIn('HasFreshHealthCapture', self.native)
-        self.assertIn('kUnityCachedPtrOffset', self.native)
-        # Both one-shot buttons live behind the license-gated Match page.
-        self.assertIn('DoKillEnemies', self.native)
-        self.assertIn('DoInstantWin', self.native)
+        self.assertIn('EliminateOpponentsImpl', self.native)
+        self.assertIn('InstantQualifyImpl', self.native)
+        self.assertIn('g_EliminatePending', self.native)
+        self.assertIn('g_QualifyPending', self.native)
+        self.assertIn('DoEliminateOpponents', self.native)
+        self.assertIn('DoInstantQualify', self.native)
         # Thread contract: buttons only queue; game code runs via
-        # RunBattleActions() on the game thread (render-thread calls crash).
-        self.assertIn('RunBattleActions', self.native)
-        self.assertIn('g_KillPending', self.native)
-        self.assertIn('g_WinPending', self.native)
-        drain_hp = self.native.index('CaptureTankHealth(instance);')
-        self.assertIn('RunBattleActions();',
-                      self.native[drain_hp:drain_hp + 200],
-                      'HP hook must drain the battle queue on the game thread')
-        # License loss drops queued presses (atomic clears, not .enabled).
+        # RunQueuedActions() on the game thread (render-thread calls crash).
+        self.assertIn('RunQueuedActions', self.native)
+        for detour in ('void HookGameplayState(', 'void HookMovementUpdate(',
+                       'void HookSetGameState('):
+            at = self.native.index(detour)
+            body = self.native[at:at + 1400]
+            self.assertIn('RunQueuedActions();', body,
+                          f'{detour} must drain the queue on the game thread')
+        run_at = self.native.index('void RunQueuedActions() {')
+        run_body = self.native[run_at:run_at + 1400]
+        self.assertIn('if (!g_LicenseValid) return;', run_body,
+                      'license loss must drop queued presses')
+        # License loss drops the queue (atomic clears, not .enabled).
         disable = self.native[self.native.index('void DisableLicensedFeatures()'):
-                              self.native.index('void DisableLicensedFeatures()') + 2500]
-        self.assertIn('g_KillPending.store(0', disable)
-        self.assertIn('g_WinPending.store(0', disable)
+                              self.native.index('void DisableLicensedFeatures()') + 1200]
+        self.assertIn('g_EliminatePending.store(0', disable)
+        self.assertIn('g_QualifyPending.store(0', disable)
+        self.assertIn('g_EliminateFired.store(-1', disable)
+        self.assertIn('g_QualifyFired.store(0', disable)
 
-    def test_mobility_and_collection(self):
-        """Move Speed + Infinite Fuel sync TankEngine fields (dump.cs:10342
-        speed 0x28, dump.cs:10352 gasReducePerSecond 0x3C, dump.cs:9633
-        Tank._engine 0xA8, getter belt dump.cs:10442) from player-gated Tank
-        hooks; Unlock Tanks / Give Cards call CheatProvider methods
-        (dump.cs:120282/120300/120303) drained on the game thread."""
-        for rva in ('0x53D1D48', '0x53D2BE0', '0x53D2F98', '0x52B35A8'):
-            self.assertIn(rva, self.native, f'missing mobility/collection RVA {rva}')
-        for citation in ('dump.cs:120282', 'dump.cs:120300', 'dump.cs:120303',
-                         'dump.cs:10342', 'dump.cs:10352', 'dump.cs:10358',
-                         'dump.cs:9633', 'dump.cs:10387', 'dump.cs:119612',
-                         'dump.cs:119616', 'dump.cs:10442', 'dump.cs:10361'):
+    def test_movement_sync(self):
+        """Move Speed / No Stun / Godmode sync FallGirl component fields from
+        MovementSystem.Update (0x4A49270, dump.cs:333352) gated to the local
+        EntityRef captured via GameManager.OnGameplayStateChanged
+        (0x3130898, dump.cs:41670). Capture probes: SetGameState 0x4B6CAC8,
+        IsPlaying 0x4B6CB18, ShouldUseAiMovement 0x4A4BB70."""
+        for rva in ('0x4A49270', '0x3130898', '0x4B6CAC8', '0x4B6CB18', '0x4A4BB70'):
+            self.assertIn(rva, self.native, f'missing movement RVA {rva}')
+        for citation in ('dump.cs:333352', 'dump.cs:41670', 'dump.cs:294499',
+                         'dump.cs:294502', 'dump.cs:333403', 'dump.cs:276928'):
             self.assertIn(citation, self.native, f'missing citation {citation}')
-        self.assertIn('SyncEngineFields', self.native)
-        self.assertIn('g_UnlockPending', self.native)
-        self.assertIn('g_CardsPending', self.native)
-        # Menu drain: the wallet hook runs on the game thread in menus.
-        wallet = self.native[self.native.index('int HookWalletCoinsGet('):]
-        self.assertIn('RunBattleActions();', wallet[:wallet.index('\n}')])
-        # License loss drops the collection queue and disables mobility.
+        self.assertIn('SyncFallGirlFields', self.native)
+        self.assertIn('SyncLocalFallGirl', self.native)
+        self.assertIn('g_LocalCaptured', self.native)
+        self.assertIn('TryCaptureLocal', self.native)
+        self.assertIn('CapturePlayerData', self.native)
+        self.assertIn('ResetRoundCaptures', self.native)
+        # Availability chain + license resets for the three toggles.
+        self.assertIn('g_MoveSpeed.available = stateChain && g_MovementProbe.installed',
+                      self.native)
         disable = self.native[self.native.index('void DisableLicensedFeatures()'):
-                              self.native.index('void DisableLicensedFeatures()') + 3000]
-        self.assertIn('g_UnlockPending.store(0', disable)
-        self.assertIn('g_CardsPending.store(0', disable)
-        self.assertIn('g_MoveSpeed.enabled = false', disable)
-        self.assertIn('g_InfiniteFuel.enabled = false', disable)
+                              self.native.index('void DisableLicensedFeatures()') + 1200]
+        for flag in LICENSE_RESET_FLAGS:
+            self.assertIn(f'{flag}.enabled = false', disable)
 
-    def test_no_subway_leftovers(self):
-        for stale in ('Jump No Limit', 'Power-ups', 'Game Flow', 'Free Revive',
-                      'Mission Boost', 'SYBO', 'subway', 'Jetpack', 'Time Scale'):
-            self.assertNotIn(stale, self.native)
+    def test_no_tankstars_leftovers(self):
+        """The port must not keep any Tank Stars feature code or labels."""
+        for stale in ('TankHealth', 'CheatProvider', 'TankEngine', 'Kill Enemies',
+                      'Instant Win', 'Unlock Tanks', 'Give Cards', 'Infinite Fuel',
+                      'Enemy Damage', 'Auto Aim', 'Free Chest', 'No Ads',
+                      'hexPatches', 'isNoAds', 'HasFreshHealthCapture'):
+            self.assertNotIn(stale, self.native, f'stale Tank Stars leftover: {stale}')
 
     def test_ui_labels_contain_no_rva_or_il2cpp_terms(self):
-        # Only strings that reach the screen (control labels, page/details
-        # arrays) are checked; log messages are developer-facing.
+        # Only strings that reach the screen (control labels, buttons,
+        # page/details arrays) are checked; log messages are developer-facing.
         label_args = re.findall(
             r'(?:FloatHookControl|IntHookControl|BoolHookControl|PatchCheckbox|'
-            r'PatchGroupCheckbox|NavigationItem)\(\s*"([^"]*)"', self.native)
+            r'PatchGroupCheckbox|NavigationItem|ImGui::Button)\(\s*"([^"]*)"', self.native)
         arrays = []
         for arr in re.findall(r'(?:pages|details)\[\] = \{(.*?)\};', self.native, re.S):
             arrays.extend(re.findall(r'"([^"]*)"', arr))
@@ -424,28 +364,14 @@ class LicenseWiringTest(unittest.TestCase):
         self.assertIn('debuggable false', self.gradle)
         self.assertIn('KEYSTORE_BASE64', self.gradle)
 
-    def test_disable_resets_every_flag_and_restores_patches(self):
+    def test_disable_resets_every_flag(self):
         match = re.search(r'void DisableLicensedFeatures\(\) \{(.*?)\n\}', self.native, re.S)
         self.assertIsNotNone(match, 'DisableLicensedFeatures not found')
         body = match.group(1)
         for flag in LICENSE_RESET_FLAGS:
             self.assertIn(f'{flag}.enabled = false', body, f'{flag} not reset on license loss')
-        self.assertIn('g_QueuedCoins.store(-1', body)
-        self.assertIn('g_QueuedGems.store(-1', body)
-        self.assertIn('hexPatches.TimerChestAvailable', body)
-        self.assertIn('hexPatches.TimerChestTimeNeed', body)
-        self.assertIn('hexPatches.NoInterstitial', body)
-        # Every No Ads patch must be restored when the license is lost.
-        for field in ('AdsDisabledFlag', 'NoAdsActiveFlag', 'NoRewarded',
-                      'CanShowAdOff', 'VideoUnavailable', 'NoAdsNecessary',
-                      'MaxInterNotReady', 'MaxShowInterRet',
-                      'MaxRewardedNotReady', 'MaxShowRewardedRet',
-                      'BannerShowRet', 'BannerLoadRet',
-                      'AdManagerBannerLoadRet'):
-            self.assertIn(f'hexPatches.{field}', body,
-                          f'{field} not restored on license loss')
-        self.assertIn('isFreeChest = false', body)
-        self.assertIn('isNoAds = false', body)
+        self.assertIn('g_EliminatePending.store(0', body)
+        self.assertIn('g_QualifyPending.store(0', body)
 
     def test_license_gate_wraps_feature_pages(self):
         # The feature pages must sit behind the g_LicenseValid branch.
@@ -473,8 +399,9 @@ def _extract_function(source, name):
 
 
 class HookHarnessTest(unittest.TestCase):
-    """Compile the real hook bodies against mocks: disabled path must forward
-    to the original (bypass order), enabled path must apply the cheat."""
+    """Compile the real hook bodies against mocks: the local gate must leave
+    foreign entities untouched, captures must upsert/link, and the queue must
+    drop on license loss."""
 
     @classmethod
     def setUpClass(cls):
@@ -493,86 +420,102 @@ template <typename T> struct ValueHook {
     std::atomic<void*> original{nullptr};
     std::atomic<bool> enabled{false};
     std::atomic<T> value;
+    bool installed = false;
     bool available = false;
     explicit ValueHook(T initial) : value(initial) {}
 };
-template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
-    return state.original.load(std::memory_order_acquire);
-}
-constexpr std::uintptr_t kTankHealthIsPlayerTankOffset = 0x44;
-bool IsPlayerHealth(void* instance) {
-    if (!instance) return false;
-    std::uint8_t flag = 0;
-    std::memcpy(&flag, static_cast<unsigned char*>(instance) + kTankHealthIsPlayerTankOffset, 1);
-    return flag != 0;
-}
-bool g_FakeIsPlayerTank = false;
-bool CallIsPlayerTank(void*) { return g_FakeIsPlayerTank; }
-void CaptureTankHealth(void*) {} // battle-capture registry mock (see native)
-void RunBattleActions() {} // battle/collection queue drain mock (see native)
-void SyncEngineFields(void*) {} // TankEngine field-sync mock (see native)
 
-ValueHook<int> g_TankHP(5000);
-ValueHook<bool> g_ApplyHit(false);
-ValueHook<float> g_DamageMult(1.0f);
-ValueHook<bool> g_CooldownTurns(false);
-ValueHook<int> g_XpBoost(10);
-ValueHook<int> g_WalletCoinsHook(0);
-ValueHook<bool> g_AutoAim(false);
-std::atomic<bool> g_AutoAimFieldWritten{false};
-constexpr std::uintptr_t kTankCheatAutoAimOffset = 0x212;
-constexpr std::uintptr_t kTankDamageMultOffset = 0x204;
-std::atomic<void*> g_DamageSyncTank{nullptr};
-std::atomic<float> g_DamageSyncBase{1.0f};
-std::atomic<bool> g_DamageFieldWritten{false};
-static bool FakeBoolGet(void*, const void*) {
-    return false;
-}
-std::atomic<int> g_QueuedCoins{-1};
-thread_local bool g_ApplyingCoins = false;
-typedef void (*CoinsChangeFn)(void* instance, int amount, const void* method);
-CoinsChangeFn g_CoinsChange = nullptr;
+bool g_LicenseValid = true;
+
+// Feature toggles read by the extracted sync/queue bodies.
+ValueHook<float> g_MoveSpeed(1.0f);
+ValueHook<bool> g_NoStun(false);
+ValueHook<bool> g_Godmode(false);
+
+// Capture probes (tests store fake originals into .original).
+ValueHook<bool> g_StateProbe(false);
+ValueHook<bool> g_MovementProbe(false);
+ValueHook<bool> g_SetStateProbe(false);
+ValueHook<bool> g_IsPlayingProbe(false);
+ValueHook<bool> g_AiMoveProbe(false);
+
+// Round action queue.
+std::atomic<int> g_EliminatePending{0};
+std::atomic<int> g_QualifyPending{0};
+std::atomic<int> g_EliminateFired{-1};
+std::atomic<int> g_QualifyFired{0};
+
+// Runtime captures.
+std::atomic<void*> g_GameTargetManager{nullptr};
+std::atomic<bool> g_LocalCaptured{false};
+std::atomic<uint64_t> g_LocalEntity{0};
+std::atomic<uint32_t> g_LocalPlayer{0};
+std::atomic<void*> g_LocalData{nullptr};
+std::atomic<void*> g_Frame{nullptr};
+std::atomic<unsigned char> g_GameplayState{0};
+std::atomic<int> g_SnapCount{0};
+struct PlayerSnap {
+    std::atomic<void*> data{nullptr};
+    std::atomic<uint32_t> player{0};
+};
+constexpr int kPlayerSnapCap = 32;
+PlayerSnap g_PlayerSnaps[kPlayerSnapCap];
+std::atomic<int> g_SnapCursor{0};
+
+// Field offsets + pristine-state slot (mirror of the native declarations).
+constexpr std::uintptr_t kFallGirlMaxSpeedOffset = 0x118;
+constexpr std::uintptr_t kFallGirlInvincibleOffset = 0x5C;
+constexpr std::uintptr_t kFallGirlStunEffectActiveOffset = 0x90;
+constexpr std::uintptr_t kFallGirlStunnedOffset = 0x94;
+constexpr std::uintptr_t kFallGirlStunEffectTimerOffset = 0x158;
+constexpr std::uintptr_t kFallGirlStunTimerOffset = 0x160;
+constexpr std::uintptr_t kFilterFallGirlOffset = 0x20;
+struct FallGirlSyncState {
+    void* fg = nullptr;
+    long long maxSpeedRaw = 0;
+    int invincible = 0;
+    int stunEffectActive = 0;
+    int stunned = 0;
+    long long stunEffectTimerRaw = 0;
+    long long stunTimerRaw = 0;
+    bool saved = false;
+    bool speedDirty = false;
+    bool stunDirty = false;
+    bool godDirty = false;
+};
+FallGirlSyncState g_FallGirlSync;
 
 // Test seams.
-static int g_FakeCurrent = 0;
-static int g_LastChangeAmount = 0;
-static int g_ChangeCalls = 0;
+static int g_DrainCalls = 0;
 static int g_OriginalCalls = 0;
-static int g_ForwardedDamage = -1;
-static void FakeChange(void*, int amount, const void*) {
-    g_ChangeCalls++;
-    g_LastChangeAmount = amount;
-    g_FakeCurrent += amount;
+static int g_EliminateCalls = 0;
+static int g_LastEliminatedPlayer = -1;
+static int g_QualifyCalls = 0;
+static int g_LastQualifyState = -1;
+static void* g_LastQualifyData = nullptr;
+static void* g_LastQualifyFrame = nullptr;
+
+static void FakeMovementOriginal(void*, void*, const void*) { ++g_OriginalCalls; }
+static void FakeEliminate(void*, int player) {
+    ++g_EliminateCalls;
+    g_LastEliminatedPlayer = player;
 }
-static int FakeCoinsGet(void*, const void*) {
-    g_OriginalCalls++;
-    return g_FakeCurrent;
+static void FakeSetGameState(void* data, int state, void* frame) {
+    ++g_QualifyCalls;
+    g_LastQualifyState = state;
+    g_LastQualifyData = data;
+    g_LastQualifyFrame = frame;
 }
-static int FakeHealthGet(void*, const void*) {
-    g_OriginalCalls++;
-    return 100;
+static uintptr_t getAbsoluteAddress(const char*, uintptr_t rva) {
+    if (rva == 0x3133B34) return (uintptr_t)&FakeEliminate;
+    if (rva == 0x4B6CAC8) return (uintptr_t)&FakeSetGameState;
+    return 0;
 }
-static float FakeFloatGet(void*, const void*) {
-    g_OriginalCalls++;
-    return 2.0f;
-}
-static int FakeIntGet(void*, const void*) {
-    g_OriginalCalls++;
-    return 7;
-}
-static int FakeApplyHit(void*, int damage, void*, const void*) {
-    g_OriginalCalls++;
-    g_ForwardedDamage = damage;
-    return damage;
-}
-static void FakeChangeExperience(void*, int delta, const void*) {
-    g_OriginalCalls++;
-    g_ForwardedDamage = delta;
-}
+static bool IsExecutableTarget(uintptr_t addr, size_t) { return addr != 0; }
 '''
 
-    def _compile(self, functions, main_body):
-        source = self.PRELUDE
+    def _compile(self, functions, main_body, mocks=''):
+        source = self.PRELUDE + mocks
         for name in functions:
             source += '\n' + _extract_function(self.native, name) + '\n'
         source += '\nint main() {\n' + main_body + '\n    return 0;\n}\n'
@@ -587,169 +530,251 @@ static void FakeChangeExperience(void*, int delta, const void*) {
             run = subprocess.run([str(out)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, f'harness failed:\n{run.stdout}\n{run.stderr}')
 
-    def test_hook_apply_hit_bypass_and_player_gate(self):
+    def test_sync_local_fallgirl_gate_and_restore(self):
+        """Movement tick: only the local EntityRef's FallGirl is written;
+        Move Speed doubles the pristine cap and restores it on disable; No
+        Stun + Godmode force their fields every tick and restore pristine on
+        disable; the original always runs; the queue drains every tick."""
+        mocks = 'void RunQueuedActions() { ++g_DrainCalls; }\n'
         main = r'''
-    alignas(16) unsigned char player[0x60];
-    alignas(16) unsigned char enemy[0x60];
-    std::memset(player, 0, sizeof(player));
-    std::memset(enemy, 0, sizeof(enemy));
-    player[kTankHealthIsPlayerTankOffset] = 1;
-    enemy[kTankHealthIsPlayerTankOffset] = 0;
-    auto hook = reinterpret_cast<int (*)(void*, int, void*, const void*)>(HookApplyHit);
-    g_ApplyHit.original.store((void*)FakeApplyHit);
-    // Disabled: original sees the real damage (bypass order).
-    g_ApplyHit.enabled = false;
+    g_LocalCaptured.store(true);
+    g_LocalEntity.store(0x1122334455667788ull);
+    g_MovementProbe.original.store((void*)FakeMovementOriginal);
+
+    alignas(16) unsigned char fg[0x200];
+    std::memset(fg, 0, sizeof(fg));
+    long long* speed = reinterpret_cast<long long*>(fg + kFallGirlMaxSpeedOffset);
+    *speed = 393216; // pristine 6.0 in FP (RAW_ONE 65536)
+
+    alignas(16) unsigned char filter[0x28];
+    std::memset(filter, 0, sizeof(filter));
+    uint64_t localEntity = 0x1122334455667788ull;
+    unsigned char* fgPtr = fg;
+    std::memcpy(filter, &localEntity, 8);
+    std::memcpy(filter + kFilterFallGirlOffset, &fgPtr, 8);
+
+    auto hook = reinterpret_cast<void (*)(void*, void*, const void*)>(HookMovementUpdate);
+
+    // Disabled: original runs, no writes, pristine saved on first sight.
     g_OriginalCalls = 0;
-    assert(hook(player, 50, nullptr, nullptr) == 50);
-    assert(g_ForwardedDamage == 50 && g_OriginalCalls == 1);
-    // Enabled on the player tank: damage zeroed before the original runs.
-    g_ApplyHit.enabled = true;
-    assert(hook(player, 50, nullptr, nullptr) == 0);
-    assert(g_ForwardedDamage == 0);
-    // Enabled on an enemy tank: untouched (per-instance gate).
-    g_ApplyHit.enabled = true;
-    assert(hook(enemy, 50, nullptr, nullptr) == 50);
-    assert(g_ForwardedDamage == 50);
-'''
-        self._compile(['HookApplyHit'], main)
+    g_DrainCalls = 0;
+    hook((void*)0x1, filter, nullptr);
+    assert(g_OriginalCalls == 1);
+    assert(*speed == 393216);
+    assert(g_DrainCalls == 1);
 
-    def test_hook_wallet_get_drains_queue_via_delta(self):
-        main = r'''
-    auto hook = reinterpret_cast<int (*)(void*, const void*)>(HookWalletCoinsGet);
-    g_WalletCoinsHook.original.store((void*)FakeCoinsGet);
-    g_CoinsChange = FakeChange;
-    g_FakeCurrent = 100;
-    g_ChangeCalls = 0;
-    g_OriginalCalls = 0;
-    // No queue: pure forward.
-    g_QueuedCoins = -1;
-    assert(hook((void*)0x1, nullptr) == 100);
-    assert(g_ChangeCalls == 0);
-    // Queue 500 with current 100: ChangeCurrency receives delta 400, the
-    // queue is drained and the fresh balance is re-read.
-    g_QueuedCoins = 500;
-    int result = hook((void*)0x1, nullptr);
-    assert(g_ChangeCalls == 1 && g_LastChangeAmount == 400);
-    assert(result == 500);
-    assert(g_QueuedCoins.load() == -1);
-    // Second call with empty queue: no further writes.
-    assert(hook((void*)0x1, nullptr) == 500);
-    assert(g_ChangeCalls == 1);
-    // Re-entry guard: while applying, the hook never re-enters the setter.
-    g_ApplyingCoins = true;
-    g_QueuedCoins = 999;
-    assert(hook((void*)0x1, nullptr) == 500);
-    assert(g_ChangeCalls == 1);
-    g_ApplyingCoins = false;
-    g_QueuedCoins = -1;
-'''
-        self._compile(['HookWalletCoinsGet'], main)
+    // Move Speed 2x: cap doubled before the sim step.
+    g_MoveSpeed.enabled = true;
+    g_MoveSpeed.value = 2.0f;
+    hook((void*)0x1, filter, nullptr);
+    assert(*speed == 786432);
+    assert(g_OriginalCalls == 2);
 
-    def test_hook_change_experience_multiplier(self):
-        main = r'''
-    auto hook = reinterpret_cast<void (*)(void*, int, const void*)>(HookChangeExperience);
-    g_XpBoost.original.store((void*)FakeChangeExperience);
-    g_ForwardedDamage = -1;
-    // Disabled: delta untouched (bypass).
-    g_XpBoost.enabled = false;
-    g_XpBoost.value = 10;
-    hook((void*)0x1, 5, nullptr);
-    assert(g_ForwardedDamage == 5);
-    // Enabled: positive delta multiplied, result clamped to INT_MAX.
-    g_XpBoost.enabled = true;
-    hook((void*)0x1, 5, nullptr);
-    assert(g_ForwardedDamage == 50);
-    // Negative deltas (penalties) pass through even when enabled.
-    hook((void*)0x1, -3, nullptr);
-    assert(g_ForwardedDamage == -3);
-    // Huge delta clamps instead of overflowing.
-    hook((void*)0x1, INT_MAX, nullptr);
-    assert(g_ForwardedDamage == INT_MAX);
-'''
-        self._compile(['HookChangeExperience'], main)
+    // Disable: pristine restored.
+    g_MoveSpeed.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*speed == 393216);
 
-    def test_hook_tank_damage_multiplier_with_player_gate(self):
-        """Getter hook + backing-field sync: while enabled the hook returns
-        base x slider (base captured from Tank offset 0x204) and writes the
-        same product into the field for inlined readers; on disable the
-        captured base is restored - never original() x slider, which would
-        compound with the synced field."""
-        main = r'''
-    alignas(16) unsigned char tank[0x220];
-    std::memset(tank, 0, sizeof(tank));
-    float* field = reinterpret_cast<float*>(tank + kTankDamageMultOffset);
-    *field = 2.0f; // per-tank base multiplier
-    auto hook = reinterpret_cast<float (*)(void*, const void*)>(HookTankDamage);
-    g_DamageMult.original.store((void*)FakeFloatGet);
-    g_DamageMult.value = 3.0f;
-    g_FakeIsPlayerTank = true;
-    // Disabled: original value (bypass), field untouched.
-    g_DamageMult.enabled = false;
-    assert(hook(tank, nullptr) == 2.0f);
-    assert(*field == 2.0f);
-    // Enabled on the player tank: base x slider, field synced for inlined
-    // readers (2.0 x 3 = 6.0, not original 2.0 x 3 through both paths).
-    g_DamageMult.enabled = true;
-    assert(hook(tank, nullptr) == 6.0f);
-    assert(*field == 6.0f);
-    // Disabled again: the captured base is restored on the next live call.
-    g_DamageMult.enabled = false;
-    assert(hook(tank, nullptr) == 2.0f);
-    assert(*field == 2.0f);
-    // Enemy tank: the per-instance gate leaves the field untouched.
-    g_FakeIsPlayerTank = false;
-    g_DamageMult.enabled = true;
-    assert(hook(tank, nullptr) == 2.0f);
-    assert(*field == 2.0f);
-    g_DamageMult.enabled = false;
-'''
-        self._compile(['SyncDamageField', 'HookTankDamage'], main)
+    // No Stun + Godmode: fields forced, stun state cleared mid-tick.
+    g_NoStun.enabled = true;
+    g_Godmode.enabled = true;
+    *reinterpret_cast<int*>(fg + kFallGirlStunnedOffset) = 1;
+    *reinterpret_cast<int*>(fg + kFallGirlStunEffectActiveOffset) = 1;
+    *reinterpret_cast<long long*>(fg + kFallGirlStunTimerOffset) = 4242;
+    hook((void*)0x1, filter, nullptr);
+    assert(*reinterpret_cast<int*>(fg + kFallGirlStunnedOffset) == 0);
+    assert(*reinterpret_cast<int*>(fg + kFallGirlStunEffectActiveOffset) == 0);
+    assert(*reinterpret_cast<long long*>(fg + kFallGirlStunTimerOffset) == 0);
+    assert(*reinterpret_cast<int*>(fg + kFallGirlInvincibleOffset) == 1);
 
-    def test_hook_auto_aim_writes_backing_field(self):
-        """Auto aim must work even when il2cpp inlines the tiny getter: the
-        hook also writes Tank.<IsCheatAutoAimEnabled> at offset 0x212 while
-        the game is using the live player tank, and restores it on disable."""
-        main = r'''
-    alignas(16) unsigned char tank[0x220];
-    std::memset(tank, 0, sizeof(tank));
-    unsigned char* field = tank + kTankCheatAutoAimOffset;
-    auto hook = reinterpret_cast<bool (*)(void*, const void*)>(HookAutoAim);
-    g_AutoAim.original.store((void*)FakeBoolGet);
-    g_FakeIsPlayerTank = true;
-    // Disabled: original result, field untouched.
-    g_AutoAim.enabled = false;
-    assert(hook(tank, nullptr) == false);
-    assert(*field == 0);
-    // Enabled: returns true and writes the backing field to 1.
-    g_AutoAim.enabled = true;
-    assert(hook(tank, nullptr) == true);
-    assert(*field == 1);
-    // Disabled again: the field is restored on the next live call.
-    g_AutoAim.enabled = false;
-    assert(hook(tank, nullptr) == false);
-    assert(*field == 0);
-    // Enemy tank: the per-instance gate leaves the field untouched.
-    g_FakeIsPlayerTank = false;
-    g_AutoAim.enabled = true;
-    *field = 0;
-    assert(hook(tank, nullptr) == false);
-    assert(*field == 0);
-    g_AutoAim.enabled = false;
-'''
-        self._compile(['SyncAutoAimField', 'SyncDamageField', 'HookAutoAim'], main)
+    // Disable: pristine restored (stun fields were 0 before the mod).
+    g_NoStun.enabled = false;
+    g_Godmode.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*reinterpret_cast<int*>(fg + kFallGirlStunnedOffset) == 0);
+    assert(*reinterpret_cast<int*>(fg + kFallGirlInvincibleOffset) == 0);
 
-    def test_hook_cooldown_returns_zero_when_enabled(self):
-        main = r'''
-    auto hook = reinterpret_cast<int (*)(void*, const void*)>(HookCooldownTurns);
-    g_CooldownTurns.original.store((void*)FakeIntGet);
-    // Disabled: original cooldown passes through (bypass).
-    g_CooldownTurns.enabled = false;
-    assert(hook((void*)0x1, nullptr) == 7);
-    // Enabled: 0 cooldown turns.
-    g_CooldownTurns.enabled = true;
-    assert(hook((void*)0x1, nullptr) == 0);
+    // Foreign entity: the gate leaves its FallGirl untouched.
+    alignas(16) unsigned char fg2[0x200];
+    std::memset(fg2, 0, sizeof(fg2));
+    long long* speed2 = reinterpret_cast<long long*>(fg2 + kFallGirlMaxSpeedOffset);
+    *speed2 = 1000;
+    alignas(16) unsigned char filter2[0x28];
+    std::memset(filter2, 0, sizeof(filter2));
+    uint64_t enemyEntity = 0x99;
+    unsigned char* fg2Ptr = fg2;
+    std::memcpy(filter2, &enemyEntity, 8);
+    std::memcpy(filter2 + kFilterFallGirlOffset, &fg2Ptr, 8);
+    g_MoveSpeed.enabled = true;
+    g_MoveSpeed.value = 3.0f;
+    g_Godmode.enabled = true;
+    hook((void*)0x1, filter2, nullptr);
+    assert(*speed2 == 1000);
+    assert(*reinterpret_cast<int*>(fg2 + kFallGirlInvincibleOffset) == 0);
+    g_MoveSpeed.enabled = false;
+    g_Godmode.enabled = false;
+
+    // Local entity with no capture yet: gate must not write anything.
+    g_LocalCaptured.store(false);
+    g_GameTargetManager.store(nullptr); // TryCaptureLocal cannot succeed
+    hook((void*)0x1, filter, nullptr);
+    g_LocalCaptured.store(true);
+
+    assert(g_DrainCalls == 7);
 '''
-        self._compile(['HookCooldownTurns'], main)
+        self._compile(['ReadI64', 'WriteI64', 'ReadI32', 'WriteI32',
+                       'SyncFallGirlFields', 'TryCaptureLocal', 'CapturePlayerData',
+                       'SyncLocalFallGirl', 'HookMovementUpdate'],
+                      main, mocks)
+
+    def test_player_captures_link_and_reset(self):
+        """Local capture walks GameManager -> _localUsers List -> array ->
+        LocalUserGameplay (EntityRef @0x20, PlayerRef @0x30). Player-data
+        snapshots upsert by pointer, dedupe, and link the local player's data
+        whether it arrives before or after the local capture. Round reset
+        clears snapshots and the pristine slot."""
+        main = r'''
+    // Fake GameTargetManager._localUsers -> List[0] -> LocalUserGameplay.
+    alignas(16) unsigned char lug[0x60];
+    std::memset(lug, 0, sizeof(lug));
+    uint64_t entity = 0x00AA000000000001ull;
+    uint32_t player = 7;
+    std::memcpy(lug + 0x20, &entity, 8);
+    std::memcpy(lug + 0x30, &player, 4);
+
+    alignas(16) unsigned char items[0x40];
+    std::memset(items, 0, sizeof(items));
+    void* lugPtr = lug;
+    std::memcpy(items + 0x20, &lugPtr, 8); // _items[0] (array data at +0x20)
+
+    alignas(16) unsigned char list[0x40];
+    std::memset(list, 0, sizeof(list));
+    void* itemsPtr = items;
+    int size = 1;
+    std::memcpy(list + 0x10, &itemsPtr, 8); // _items
+    std::memcpy(list + 0x18, &size, 4);     // _size
+
+    alignas(16) unsigned char gtm[0x80];
+    std::memset(gtm, 0, sizeof(gtm));
+    void* listPtr = list;
+    std::memcpy(gtm + 0x20, &listPtr, 8); // _localUsers
+
+    g_GameTargetManager.store(gtm);
+    g_LocalCaptured.store(false);
+    TryCaptureLocal();
+    assert(g_LocalCaptured.load());
+    assert(g_LocalEntity.load() == entity);
+    assert(g_LocalPlayer.load() == 7);
+    TryCaptureLocal(); // idempotent
+    assert(g_LocalPlayer.load() == 7);
+
+    // Snapshots: upsert + dedupe + local link (data arrives after local).
+    alignas(16) unsigned char d1[0x40], d2[0x40];
+    std::memset(d1, 0, sizeof(d1));
+    std::memset(d2, 0, sizeof(d2));
+    uint32_t p1 = 7, p2 = 3;
+    std::memcpy(d1 + 0x20, &p1, 4);
+    std::memcpy(d2 + 0x20, &p2, 4);
+    CapturePlayerData(d1);
+    CapturePlayerData(d2);
+    CapturePlayerData(d1); // dedupe: same pointer
+    assert(g_SnapCount.load() == 2);
+    assert(g_LocalData.load() == d1);
+
+    // Round reset clears snapshots and the local-data link.
+    ResetRoundCaptures();
+    assert(g_SnapCount.load() == 0);
+    assert(g_LocalData.load() == nullptr);
+    assert(g_PlayerSnaps[0].data.load() == nullptr);
+
+    // Data-first order: snapshot before local capture, then linked by
+    // TryCaptureLocal's scan.
+    g_LocalCaptured.store(false);
+    CapturePlayerData(d1);
+    assert(g_LocalData.load() == nullptr);
+    TryCaptureLocal();
+    assert(g_LocalCaptured.load());
+    assert(g_LocalData.load() == d1);
+    assert(g_SnapCount.load() == 1);
+'''
+        self._compile(['TryCaptureLocal', 'CapturePlayerData', 'ResetRoundCaptures'],
+                      main)
+
+    def test_round_queue_license_gate_and_targets(self):
+        """Queue: eliminate hits every captured opponent except the local
+        player; qualify calls SetGameState(Winner=1) with the captured local
+        data + frame; license loss drops the queue without touching game
+        code; missing captures fail visibly (-2)."""
+        main = r'''
+    g_LicenseValid = true;
+    g_GameTargetManager.store((void*)0x1000);
+    g_LocalCaptured.store(true);
+    g_LocalPlayer.store(7);
+
+    alignas(16) unsigned char dOpp1[0x40], dOpp2[0x40], dLocal[0x40];
+    std::memset(dOpp1, 0, sizeof(dOpp1));
+    std::memset(dOpp2, 0, sizeof(dOpp2));
+    std::memset(dLocal, 0, sizeof(dLocal));
+    uint32_t pOpp1 = 3, pOpp2 = 5, pLocal = 7;
+    std::memcpy(dOpp1 + 0x20, &pOpp1, 4);
+    std::memcpy(dOpp2 + 0x20, &pOpp2, 4);
+    std::memcpy(dLocal + 0x20, &pLocal, 4);
+    g_PlayerSnaps[0].data.store(dOpp1);
+    g_PlayerSnaps[0].player.store(3);
+    g_PlayerSnaps[1].data.store(dOpp2);
+    g_PlayerSnaps[1].player.store(5);
+    g_PlayerSnaps[2].data.store(dLocal);
+    g_PlayerSnaps[2].player.store(7);
+    g_SnapCount.store(3);
+    g_LocalData.store(dLocal);
+    g_Frame.store((void*)0x2000);
+
+    // Both queued: eliminate 2 opponents (local skipped), qualify Winner=1.
+    g_EliminatePending.store(1);
+    g_QualifyPending.store(1);
+    RunQueuedActions();
+    assert(g_EliminateCalls == 2);
+    assert(g_LastEliminatedPlayer == 5); // last non-local snap
+    assert(g_QualifyCalls == 1);
+    assert(g_LastQualifyState == 1);
+    assert(g_LastQualifyData == dLocal);
+    assert(g_LastQualifyFrame == (void*)0x2000);
+    assert(g_EliminateFired.load() == 2);
+    assert(g_QualifyFired.load() == 1);
+    assert(g_EliminatePending.load() == 0);
+    assert(g_QualifyPending.load() == 0);
+
+    // License loss drops the queue without touching game code.
+    g_LicenseValid = false;
+    g_EliminatePending.store(1);
+    RunQueuedActions();
+    assert(g_EliminateCalls == 2);
+    assert(g_EliminatePending.load() == 0);
+
+    // Qualify without captured local data fails visibly.
+    g_LicenseValid = true;
+    g_LocalData.store(nullptr);
+    g_QualifyPending.store(1);
+    RunQueuedActions();
+    assert(g_QualifyCalls == 1);
+    assert(g_QualifyFired.load() == -2);
+
+    // Eliminate without the local gate fails instead of hitting everyone.
+    g_LocalData.store(dLocal);
+    g_LocalCaptured.store(false);
+    g_EliminatePending.store(1);
+    RunQueuedActions();
+    assert(g_EliminateCalls == 2);
+    assert(g_EliminateFired.load() == -2);
+
+    // Empty queue: nothing happens, fired states untouched.
+    RunQueuedActions();
+    assert(g_EliminateCalls == 2);
+    assert(g_QualifyCalls == 1);
+'''
+        self._compile(['EliminateOpponentsImpl', 'InstantQualifyImpl',
+                       'DoEliminateOpponents', 'DoInstantQualify', 'RunQueuedActions'],
+                      main)
 
 
 if __name__ == '__main__':
