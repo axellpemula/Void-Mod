@@ -69,6 +69,7 @@ TARGETS = [
     ('DebugTool', 'public void EnableTouchSequence()', '2B29D78'),
     ('DebugTool', 'private void InitCheatProvider()', '2B2A980'),
     ('DebugTool', 'private void OnSequenceCompleted()', '2B2B108'),
+    ('DebugTool', 'private void OnButtonClicked(Corner corner)', '2B2B06C'),
 ]
 
 # Every flag DisableLicensedFeatures must reset (UI states, shadows, queues,
@@ -239,10 +240,12 @@ class MenuTest(unittest.TestCase):
         dump.cs:34974) and instant win via CheatProvider.WinLevel (0x53CA004,
         dump.cs:120075). CheatProvider is captured from DebugTool._cheatProvider
         (offset 0x30, dump.cs:1109781) through three passthrough hooks."""
-        for rva in ('0x50F5360', '0x53CA004', '0x2B29D78', '0x2B2A980', '0x2B2B108'):
+        for rva in ('0x50F5360', '0x53CA004', '0x2B29D78', '0x2B2A980', '0x2B2B108',
+                    '0x53CFB24', '0x53C9E70', '0x2B2B06C'):
             self.assertIn(rva, self.native, f'missing battle RVA {rva}')
         for citation in ('dump.cs:34974', 'dump.cs:120075', 'dump.cs:1109781',
-                         'dump.cs:34946', 'dump.cs:716935'):
+                         'dump.cs:34946', 'dump.cs:716935', 'dump.cs:120142',
+                         'dump.cs:120071', 'dump.cs:1109869'):
             self.assertIn(citation, self.native, f'missing citation {citation}')
         self.assertIn('CaptureTankHealth', self.native)
         self.assertIn('g_CheatProvider', self.native)
@@ -251,6 +254,20 @@ class MenuTest(unittest.TestCase):
         # Both one-shot buttons live behind the license-gated Match page.
         self.assertIn('DoKillEnemies', self.native)
         self.assertIn('DoInstantWin', self.native)
+        # Thread contract: buttons only queue; game code runs via
+        # RunBattleActions() on the game thread (render-thread calls crash).
+        self.assertIn('RunBattleActions', self.native)
+        self.assertIn('g_KillPending', self.native)
+        self.assertIn('g_WinPending', self.native)
+        drain_hp = self.native.index('CaptureTankHealth(instance);')
+        self.assertIn('RunBattleActions();',
+                      self.native[drain_hp:drain_hp + 200],
+                      'HP hook must drain the battle queue on the game thread')
+        # License loss drops queued presses (atomic clears, not .enabled).
+        disable = self.native[self.native.index('void DisableLicensedFeatures()'):
+                              self.native.index('void DisableLicensedFeatures()') + 2500]
+        self.assertIn('g_KillPending.store(0', disable)
+        self.assertIn('g_WinPending.store(0', disable)
 
     def test_no_subway_leftovers(self):
         for stale in ('Jump No Limit', 'Power-ups', 'Game Flow', 'Free Revive',

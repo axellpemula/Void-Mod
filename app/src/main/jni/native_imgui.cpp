@@ -217,6 +217,7 @@ bool CallIsPlayerTank(void* instance) {
 // il2cpp klass seen at capture time: if the address is later reused by a
 // different class the klass re-check rejects it before any write.
 double GetMonotonicTimeSeconds(); // defined below the UI block
+void RunBattleActions(); // drains queued battle actions on the game thread
 
 constexpr int kHealthCaptureCap = 16;
 struct HealthCapture {
@@ -328,6 +329,7 @@ int HookTankHealthHP(void* instance, const void* method) {
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_TankHP));
     if (!original) return 0;
     if (instance) CaptureTankHealth(instance);
+    RunBattleActions();
     if (instance && g_TankHP.enabled.load(std::memory_order_relaxed) && IsPlayerHealth(instance))
         return g_TankHP.value.load(std::memory_order_relaxed);
     return original(instance, method);
@@ -661,6 +663,7 @@ bool HookIsPlayerTankProbe(void* instance, const void* method) {
         SyncAutoAimField(instance);
         SyncDamageField(instance);
     }
+    RunBattleActions();
     return isPlayer;
 }
 
@@ -755,22 +758,56 @@ void HookDebugToolSeqDone(void* instance, const void* method) {
     DebugToolPassthrough(g_DebugToolSeqDone, instance, method);
 }
 
-// Render-thread only: button handlers write it, the Match page reads it.
-std::string g_BattleStatus;
+// --- Battle action queue ----------------------------------------------------
+// Button presses run on the GL render thread and must NOT call game code:
+// set_HealthPoints fires OnHealthChanged into Unity UI (crash off the game
+// thread - the original Kill Enemies bug) and WinLevel mutates game state.
+// Presses only set pending flags; RunBattleActions() drains them from the
+// TankHealth/Tank hooks, which run on the Unity game thread.
+std::atomic<int> g_KillPending{0};
+std::atomic<int> g_WinPending{0};
+std::atomic<int> g_KillDoneCount{-1}; // -1 idle, >=0 enemies killed, -2 failed
+std::atomic<int> g_WinFired{0};       // 0 idle, 1 WinLevel invoked
+
+// Extra CheatProvider capture paths: the DebugTool trio above can all run
+// before our hooks finish installing at boot, which left the Instant Win
+// button permanently disabled (the reported bug).
+// - dump.cs:120142 CheatProvider.OnGameStateChanged: `this` IS the provider;
+//   fires on every game state transition (menu <-> match) after boot.
+// - dump.cs:120071 CheatProvider..ctor: `this` is the fresh provider;
+//   Zenject injects its services right after construction.
+// - dump.cs:1109869 DebugTool.OnButtonClicked: backup through the
+//   _cheatProvider field (offset 0x30) on a debug corner-tap.
+ValueHook<bool> g_CheatOnState(false);    // capture, never enabled
+ValueHook<bool> g_CheatCtor(false);       // capture, never enabled
+ValueHook<bool> g_DebugToolCorner(false); // capture, never enabled
+
+void HookCheatOnGameState(void* instance, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_CheatOnState.original.load(std::memory_order_acquire));
+    if (original) original(instance, method);
+    if (instance) g_CheatProvider.store(instance, std::memory_order_release);
+}
+
+void HookCheatCtor(void* instance, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_CheatCtor.original.load(std::memory_order_acquire));
+    if (original) original(instance, method);
+    if (instance) g_CheatProvider.store(instance, std::memory_order_release);
+}
+
+void HookDebugToolCorner(void* instance, const void* method) {
+    DebugToolPassthrough(g_DebugToolCorner, instance, method);
+}
 
 // Kill every freshly captured enemy tank: call the real setter so death
 // events fire, then force the backing field if the setter early-returned.
 // dump.cs:34974 TankHealth.set_HealthPoints (gap 8 -> direct call).
-void DoKillEnemies() {
+int KillEnemiesImpl() {
     const uintptr_t setter = getAbsoluteAddress("libil2cpp.so", 0x50F5360);
-    if (!IsExecutableTarget(setter, 8)) {
-        g_BattleStatus = "Kill Enemies not ready";
-        return;
-    }
-    if (!HasFreshHealthCapture()) {
-        g_BattleStatus = "No live match detected";
-        return;
-    }
+    if (!IsExecutableTarget(setter, 8)) return -1;
     using SetHealth = void (*)(void*, int);
     const auto setHealth = reinterpret_cast<SetHealth>(setter);
     const long long nowMs = (long long)(GetMonotonicTimeSeconds() * 1000.0);
@@ -802,31 +839,39 @@ void DoKillEnemies() {
         }
         ++killed;
     }
-    g_BattleStatus = killed > 0
-                         ? "Enemy tanks defeated: " + std::to_string(killed)
-                         : "No fresh enemy tanks detected";
+    return killed;
 }
 
 // Instant Win: call the game's own CheatProvider.WinLevel (dump.cs:120075).
-void DoInstantWin() {
+bool WinLevelImpl() {
     void* cp = g_CheatProvider.load(std::memory_order_acquire);
-    if (!cp) {
-        g_BattleStatus = "CheatProvider not ready";
-        return;
-    }
-    if (!HasFreshHealthCapture()) {
-        g_BattleStatus = "No live match detected";
-        return;
-    }
+    if (!cp) return false;
     const uintptr_t win = getAbsoluteAddress("libil2cpp.so", 0x53CA004);
-    if (!IsExecutableTarget(win, 16)) {
-        g_BattleStatus = "WinLevel not ready";
-        return;
-    }
+    if (!IsExecutableTarget(win, 16)) return false;
     using WinFn = void (*)(void*);
     reinterpret_cast<WinFn>(win)(cp);
-    g_BattleStatus = "WinLevel invoked";
+    return true;
 }
+
+// GAME THREAD ONLY (drained from the TankHealth/Tank hooks). Re-checks the
+// license and a live match because a queued press can sit across a menu or
+// license change - losing the license must drop the pending cheat.
+void RunBattleActions() {
+    const int kill = g_KillPending.exchange(0, std::memory_order_acq_rel);
+    const int win = g_WinPending.exchange(0, std::memory_order_acq_rel);
+    if (!kill && !win) return;
+    if (!g_LicenseValid || !HasFreshHealthCapture()) return; // silently drop
+    if (kill) {
+        const int n = KillEnemiesImpl();
+        g_KillDoneCount.store(n >= 0 ? n : -2, std::memory_order_release);
+    }
+    if (win && WinLevelImpl())
+        g_WinFired.store(1, std::memory_order_release);
+}
+
+// Button handlers: queue only - game code runs on the game thread above.
+void DoKillEnemies() { g_KillPending.store(1, std::memory_order_release); }
+void DoInstantWin() { g_WinPending.store(1, std::memory_order_release); }
 
 // Creates a constant-return patch now, or queues recreation until the target
 // mapping is ready (the first pass can run while libil2cpp is still being
@@ -1043,6 +1088,11 @@ void DisableLicensedFeatures() {
     g_WalletCoinsHook.enabled = false;
     g_WalletGemsHook.enabled = false;
     g_XpBoost.enabled = false;
+    // Battle queue: a queued press must not survive a license change.
+    g_KillPending.store(0, std::memory_order_release);
+    g_WinPending.store(0, std::memory_order_release);
+    g_KillDoneCount.store(-1, std::memory_order_release);
+    g_WinFired.store(0, std::memory_order_release);
     // Restore every patch (Free Chest group + No Ads group).
     struct PatchState { bool* on; MemoryPatch* patch; };
     PatchState patches[] = {{&isFreeChest, &hexPatches.TimerChestAvailable},
@@ -1255,15 +1305,36 @@ void RenderUI() {
         FloatHookControl("Bot Accuracy", "##botaccuracy", g_BotAccuracySvc, 0.0f, 1.0f);
         ImGui::Spacing();
         ImGui::TextDisabled("Battle");
-        ImGui::BeginDisabled(!HasFreshHealthCapture());
+        const bool liveMatch = HasFreshHealthCapture();
+        ImGui::BeginDisabled(!liveMatch);
         if (ImGui::Button("Kill Enemies")) DoKillEnemies();
         ImGui::SameLine();
         ImGui::BeginDisabled(g_CheatProvider.load(std::memory_order_acquire) == nullptr);
         if (ImGui::Button("Instant Win")) DoInstantWin();
         ImGui::EndDisabled();
         ImGui::EndDisabled();
-        if (!g_BattleStatus.empty())
-            ImGui::TextDisabled("%s", g_BattleStatus.c_str());
+        // Live status: presses queue, the game thread drains (see
+        // RunBattleActions), so results appear one tick after the press.
+        std::string battleStatus;
+        const int killCount = g_KillDoneCount.load(std::memory_order_relaxed);
+        if (g_KillPending.load(std::memory_order_relaxed))
+            battleStatus = "Kill Enemies queued...";
+        else if (killCount == -2)
+            battleStatus = "Kill Enemies not ready";
+        else if (killCount >= 0)
+            battleStatus = "Enemy tanks defeated: " + std::to_string(killCount);
+        const int winState = g_WinFired.load(std::memory_order_relaxed);
+        if (g_WinPending.load(std::memory_order_relaxed))
+            battleStatus = battleStatus.empty() ? "Instant Win queued..."
+                                               : battleStatus + ", win queued...";
+        else if (winState == 1)
+            battleStatus = battleStatus.empty() ? "WinLevel invoked"
+                                               : battleStatus + ", WinLevel invoked";
+        if (battleStatus.empty() && liveMatch &&
+            g_CheatProvider.load(std::memory_order_acquire) == nullptr)
+            battleStatus = "Win hook not ready - leave and re-enter match";
+        if (!battleStatus.empty())
+            ImGui::TextDisabled("%s", battleStatus.c_str());
     }
     // Economy page: wallet set (queued), free chest, XP boost.
     if (g_SelectedPage == 3) {
@@ -1729,6 +1800,12 @@ void* hack_thread(void*) {
         InstallValueHook(g_DebugToolInitCheat, 0x2B2A980, reinterpret_cast<void*>(HookDebugToolInitCheat));
         // dump.cs:1109872 DebugTool.OnSequenceCompleted (gap 328 -> capture)
         InstallValueHook(g_DebugToolSeqDone, 0x2B2B108, reinterpret_cast<void*>(HookDebugToolSeqDone));
+        // dump.cs:120142 CheatProvider.OnGameStateChanged (gap 4532 -> capture)
+        InstallValueHook(g_CheatOnState, 0x53CFB24, reinterpret_cast<void*>(HookCheatOnGameState));
+        // dump.cs:120071 CheatProvider..ctor (gap 404 -> capture)
+        InstallValueHook(g_CheatCtor, 0x53C9E70, reinterpret_cast<void*>(HookCheatCtor));
+        // dump.cs:1109869 DebugTool.OnButtonClicked (gap 156 -> capture)
+        InstallValueHook(g_DebugToolCorner, 0x2B2B06C, reinterpret_cast<void*>(HookDebugToolCorner));
         // dump.cs:9801 Tank.get_DamageMultiplier (gap 8 -> hook)
         InstallValueHook(g_DamageMult, 0x52AD6B4, reinterpret_cast<void*>(HookTankDamage));
         // dump.cs:5975 LevelManager.get_EnemyDamageMultiplier (gap 24 -> hook)
