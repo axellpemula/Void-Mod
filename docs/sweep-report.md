@@ -57,6 +57,17 @@ Komponen `FallGirl` (class dump.cs:294252), ukuran 536 byte:
 | `MovementFilter.fg` | 0x20 | 333323 | gerbang local player per tick |
 | `FallGirlPlayerData.Player` | 0x20 | 294477 | snapshot PlayerRef |
 | `FallGirlPlayerData.GameState` | 0x1C | 294469 | snapshot state |
+| `FallGirl.JumpImpulse` (FP8) | 0x100 | 294298 | Jump Height |
+| `FallGirl.JumpTimer` (FP8) | 0x108 | 294299 | Infinity Jump |
+| `FallGirl.CoyoteFrame` (int) | 0x8 | 294267 | Infinity Jump |
+| `FallGirl.DashPower` (FP8) | 0xD8 | 294271 | Dash Boost |
+| `FallGirl.AllowDash`/`CanDash` (QBoolean4) | 0x48/0x4C | 294259/294262 | Dash Boost |
+| `FallGirl.SpeedMultiplier` (FP8) | 0x140 | 294323 | Move Speed (slider sama) |
+| `FallGirl.MaxSpeedMultiplier` (FP8) | 0x120 | 294306 | Move Speed (slider sama) |
+| `FallGirl.Acceleration` (FP8) | 0xC0 | 294258 | Move Speed (slider sama) |
+| `MovementFilter.b` (PhysicsBody3D*) | 0x10 | 333321 | gerbang body lokal |
+| `PhysicsBody3D._gravityScaleRawInt` (int) | 0x10 | 806537 | Fly / Low Gravity |
+| `PhysicsBody3D.Velocity.Y` (FP8) | 0x90 (Velocity 0x88) | 806548 + 1005828 | Fly / Slow Fall |
 | `GameManager._gameTargetManager` | 0x68 | 41643 | capture GTM |
 | `EventOnGameplayStateChanged.NewGameplayState` | 0x40 | 306742 | baca state dari event |
 
@@ -80,7 +91,26 @@ Komponen `FallGirl` (class dump.cs:294252), ukuran 536 byte:
 5. **Drain** - `RunQueuedActions()` dipanggil dari hook state, tick, dan
    `SetGameState`; guard re-entry (thread-local) karena qualify memanggil
    `SetGameState` yang ikut di-hook; lisensi hilang → antrian dibuang.
-6. **Availability** - chain mentah `installed`: state hook + movement hook
+6. **Move Speed lanjutan** - satu slider yang sama juga men-skala
+   `SpeedMultiplier` (dump.cs:294323, 0x140), `MaxSpeedMultiplier`
+   (dump.cs:294306, 0x120) dan `Acceleration` (dump.cs:294258, 0xC0) -
+   tidak ada fitur speed kedua.
+7. **Jump Height** - `JumpImpulse` x slider 1-5 (dump.cs:294298, 0x100),
+   restore-once.
+8. **Infinity Jump (varian coyote aman, tanpa hook baru)** - tahan
+   `CoyoteFrame` (dump.cs:294267, 0x8) dan `JumpTimer` (dump.cs:294299,
+   0x108) di nol saat aktif; restore sekali saat nonaktif.
+9. **Fly + Low Gravity + Slow Fall** - lewat `MovementFilter.b`
+   (PhysicsBody3D*, dump.cs:333321): tulis `Velocity.Y` (dump.cs:806548,
+   Y +8 = 0x90; FPVector3 Y dump.cs:1005828) ke atas untuk fly, nol-kan
+   `_gravityScaleRawInt` (dump.cs:806537, 0x10) untuk fly/low-gravity
+   (restore-once - konfigurasi, bukan state), dan clamp kecepatan turun
+   ke `kSlowFallCapRaw` untuk slow fall. Velocity = state simulasi: tidak
+   direstore (sim menulis ulang tiap langkah).
+10. **Dash Boost** - `DashPower` x slider (dump.cs:294271, 0xD8) + paksa
+   `AllowDash`/`CanDash` (dump.cs:294259/294262, 0x48/0x4C) selama aktif;
+   restore-once.
+11. **Availability** - chain mentah `installed`: state hook + movement hook
    untuk ketiga toggle; tombol round di-gate runtime (capture tersedia).
    Install gagal → retry 20 ronde (pola lama dipertahankan).
 
@@ -114,3 +144,5 @@ Komponen `FallGirl` (class dump.cs:294252), ukuran 536 byte:
   hanya UI lootbox) → tidak ada fitur wallet di mod ini, disengaja.
 - `docs/dump-inventory.tsv` dan dokumen ini ditulis ulang untuk game baru;
   referensi Tank Stars di commit lama sudah tidak berlaku.
+- Lisensi memakai slug `stumble-guys` versi `0.1.0` (LicenseNative.cpp di
+  balik OBFUSCATE; gate dex build.yml ikut memindai slug baru).

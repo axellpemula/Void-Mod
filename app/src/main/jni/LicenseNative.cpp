@@ -17,10 +17,10 @@ jstring GetLicenseConfig(JNIEnv* env, jclass, jint which) {
             value = OBFUSCATE("https://xlooppanelid.vercel.app/api/validate");
             break;
         case 1:
-            value = OBFUSCATE("tankstars");
+            value = OBFUSCATE("stumble-guys");
             break;
         case 2:
-            value = OBFUSCATE("0.2.0");
+            value = OBFUSCATE("0.1.0");
             break;
         case 3:
             // PLACEHOLDER: replace with the real panel public key before

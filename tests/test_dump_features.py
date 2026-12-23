@@ -32,7 +32,8 @@ TARGETS = [
 # Every flag DisableLicensedFeatures must reset (UI states + queue): losing
 # the license must leave no cheat behind.
 LICENSE_RESET_FLAGS = [
-    'g_MoveSpeed', 'g_NoStun', 'g_Godmode',
+    'g_MoveSpeed', 'g_NoStun', 'g_Godmode', 'g_JumpHeight', 'g_InfinityJump',
+    'g_LowGravity', 'g_Fly', 'g_DashBoost', 'g_SlowFall',
 ]
 
 
@@ -105,15 +106,32 @@ class DumpTargetsTest(unittest.TestCase):
         reads MovementFilter.fg at 0x20 - every offset is cited to its dump
         line, and FP/QBoolean sizes come from the dump structs themselves."""
         for const in ('kFallGirlMaxSpeedOffset = 0x118',
+                      'kFallGirlSpeedMultiplierOffset = 0x140',
+                      'kFallGirlMaxSpeedMultiplierOffset = 0x120',
+                      'kFallGirlAccelerationOffset = 0xC0',
+                      'kFallGirlJumpImpulseOffset = 0x100',
+                      'kFallGirlJumpTimerOffset = 0x108',
+                      'kFallGirlCoyoteFrameOffset = 0x8',
+                      'kFallGirlDashPowerOffset = 0xD8',
+                      'kFallGirlAllowDashOffset = 0x48',
+                      'kFallGirlCanDashOffset = 0x4C',
                       'kFallGirlInvincibleOffset = 0x5C',
                       'kFallGirlStunEffectActiveOffset = 0x90',
                       'kFallGirlStunnedOffset = 0x94',
                       'kFallGirlStunEffectTimerOffset = 0x158',
                       'kFallGirlStunTimerOffset = 0x160',
-                      'kFilterFallGirlOffset = 0x20'):
+                      'kFilterBodyOffset = 0x10',
+                      'kFilterFallGirlOffset = 0x20',
+                      'kBodyGravityScaleOffset = 0x10',
+                      'kBodyVelocityYOffset = 0x90'):
             self.assertIn(const, self.native, f'missing offset constant {const}')
         for citation in ('dump.cs:294305', 'dump.cs:294286', 'dump.cs:294334',
                          'dump.cs:294333', 'dump.cs:294328', 'dump.cs:294330',
+                         'dump.cs:294298', 'dump.cs:294299', 'dump.cs:294267',
+                         'dump.cs:294271', 'dump.cs:294259', 'dump.cs:294262',
+                         'dump.cs:294323', 'dump.cs:294306', 'dump.cs:294258',
+                         'dump.cs:806537', 'dump.cs:806548', 'dump.cs:806524',
+                         'dump.cs:1005828', 'dump.cs:333316', 'dump.cs:333321',
                          'dump.cs:333323', 'dump.cs:1006008', 'dump.cs:807838',
                          'dump.cs:802698', 'dump.cs:802701'):
             self.assertIn(citation, self.native, f'missing citation {citation}')
@@ -124,6 +142,13 @@ class DumpTargetsTest(unittest.TestCase):
         self.assertTrue(any('public FP StunTimer; // 0x160' in l for l in self.lines))
         self.assertIn('SIZE = 8', self.lines[1006007])   # dump.cs:1006008 FP
         self.assertIn('SIZE = 4', self.lines[807837])    # dump.cs:807838 QBoolean
+        self.assertTrue(any('public FP JumpImpulse; // 0x100' in l for l in self.lines))
+        self.assertTrue(any('public int CoyoteFrame; // 0x8' in l for l in self.lines))
+        self.assertTrue(any('public FP DashPower; // 0xD8' in l for l in self.lines))
+        self.assertTrue(any('internal int _gravityScaleRawInt; // 0x10' in l
+                            for l in self.lines))
+        self.assertTrue(any('public FPVector3 Velocity; // 0x88' in l for l in self.lines))
+        self.assertTrue(any('public FP Y; // 0x8' in l for l in self.lines))
 
     def test_install_retry_and_availability_recompute(self):
         """Hook installs can fail transiently during game boot (mmap, mprotect,
@@ -167,7 +192,8 @@ class MenuTest(unittest.TestCase):
 
     def test_feature_labels_present(self):
         labels = [
-            'Move Speed', 'No Stun', 'Godmode',
+            'Move Speed', 'Jump Height', 'Infinity Jump', 'Low Gravity',
+            'Fly', 'Dash Boost', 'Slow Fall', 'No Stun', 'Godmode',
             'Eliminate Opponents', 'Instant Qualify',
         ]
         for label in labels:
@@ -226,7 +252,15 @@ class MenuTest(unittest.TestCase):
                          'dump.cs:294502', 'dump.cs:333403', 'dump.cs:276928'):
             self.assertIn(citation, self.native, f'missing citation {citation}')
         self.assertIn('SyncFallGirlFields', self.native)
+        self.assertIn('SyncBodyFields', self.native)
         self.assertIn('SyncLocalFallGirl', self.native)
+        self.assertIn('g_JumpHeight', self.native)
+        self.assertIn('g_InfinityJump', self.native)
+        self.assertIn('g_LowGravity', self.native)
+        self.assertIn('g_Fly', self.native)
+        self.assertIn('g_DashBoost', self.native)
+        self.assertIn('g_SlowFall', self.native)
+        self.assertIn('g_BodySync', self.native)
         self.assertIn('g_LocalCaptured', self.native)
         self.assertIn('TryCaptureLocal', self.native)
         self.assertIn('CapturePlayerData', self.native)
@@ -279,15 +313,16 @@ class LicenseWiringTest(unittest.TestCase):
     def test_java_has_no_license_literals(self):
         # Strip comments first: only compiled literals matter for the dex gate.
         code = re.sub(r'//.*', '', self.license_java)
-        for secret in ('http', 'MCowBQYDK2Vw', '/api/validate', 'tankstars', 'xlooppanelid'):
+        for secret in ('http', 'MCowBQYDK2Vw', '/api/validate', 'tankstars',
+                        'stumble-guys', 'xlooppanelid'):
             self.assertNotIn(secret, code, f'LicenseClient.java leaks {secret}')
         self.assertEqual(code.count('nativeLicenseConfig('), 4)
 
     def test_native_holds_obfuscated_material(self):
         self.assertIn('OBFUSCATE', self.license_native)
         self.assertIn('xlooppanelid.vercel.app/api/validate', self.license_native)
-        self.assertIn('OBFUSCATE("tankstars")', self.license_native)
-        self.assertIn('OBFUSCATE("0.2.0")', self.license_native)
+        self.assertIn('OBFUSCATE("stumble-guys")', self.license_native)
+        self.assertIn('OBFUSCATE("0.1.0")', self.license_native)
         self.assertIn('MCowBQYDK2Vw', self.license_native)
 
     def test_register_natives_called_from_jni_onload(self):
@@ -431,6 +466,12 @@ bool g_LicenseValid = true;
 ValueHook<float> g_MoveSpeed(1.0f);
 ValueHook<bool> g_NoStun(false);
 ValueHook<bool> g_Godmode(false);
+ValueHook<float> g_JumpHeight(1.0f);
+ValueHook<bool> g_InfinityJump(false);
+ValueHook<bool> g_LowGravity(false);
+ValueHook<float> g_Fly(2.0f);
+ValueHook<float> g_DashBoost(1.0f);
+ValueHook<bool> g_SlowFall(false);
 
 // Capture probes (tests store fake originals into .original).
 ValueHook<bool> g_StateProbe(false);
@@ -464,15 +505,38 @@ std::atomic<int> g_SnapCursor{0};
 
 // Field offsets + pristine-state slot (mirror of the native declarations).
 constexpr std::uintptr_t kFallGirlMaxSpeedOffset = 0x118;
+constexpr std::uintptr_t kFallGirlSpeedMultiplierOffset = 0x140;
+constexpr std::uintptr_t kFallGirlMaxSpeedMultiplierOffset = 0x120;
+constexpr std::uintptr_t kFallGirlAccelerationOffset = 0xC0;
+constexpr std::uintptr_t kFallGirlJumpImpulseOffset = 0x100;
+constexpr std::uintptr_t kFallGirlJumpTimerOffset = 0x108;
+constexpr std::uintptr_t kFallGirlCoyoteFrameOffset = 0x8;
+constexpr std::uintptr_t kFallGirlDashPowerOffset = 0xD8;
+constexpr std::uintptr_t kFallGirlAllowDashOffset = 0x48;
+constexpr std::uintptr_t kFallGirlCanDashOffset = 0x4C;
 constexpr std::uintptr_t kFallGirlInvincibleOffset = 0x5C;
 constexpr std::uintptr_t kFallGirlStunEffectActiveOffset = 0x90;
 constexpr std::uintptr_t kFallGirlStunnedOffset = 0x94;
 constexpr std::uintptr_t kFallGirlStunEffectTimerOffset = 0x158;
 constexpr std::uintptr_t kFallGirlStunTimerOffset = 0x160;
+constexpr std::uintptr_t kFilterBodyOffset = 0x10;
 constexpr std::uintptr_t kFilterFallGirlOffset = 0x20;
+constexpr std::uintptr_t kBodyGravityScaleOffset = 0x10;
+constexpr std::uintptr_t kBodyVelocityYOffset = 0x90;
+constexpr long long kRawOne = 65536;
+constexpr long long kSlowFallCapRaw = 65536;
 struct FallGirlSyncState {
     void* fg = nullptr;
     long long maxSpeedRaw = 0;
+    long long speedMultiplierRaw = 0;
+    long long maxSpeedMultiplierRaw = 0;
+    long long accelerationRaw = 0;
+    long long jumpImpulseRaw = 0;
+    long long jumpTimerRaw = 0;
+    int coyoteFrame = 0;
+    long long dashPowerRaw = 0;
+    int allowDash = 0;
+    int canDash = 0;
     int invincible = 0;
     int stunEffectActive = 0;
     int stunned = 0;
@@ -480,10 +544,20 @@ struct FallGirlSyncState {
     long long stunTimerRaw = 0;
     bool saved = false;
     bool speedDirty = false;
+    bool jumpHeightDirty = false;
+    bool infinityDirty = false;
+    bool dashDirty = false;
     bool stunDirty = false;
     bool godDirty = false;
 };
 FallGirlSyncState g_FallGirlSync;
+struct BodySyncState {
+    void* body = nullptr;
+    int gravityScaleRaw = 0;
+    bool saved = false;
+    bool gravityDirty = false;
+};
+BodySyncState g_BodySync;
 
 // Test seams.
 static int g_DrainCalls = 0;
@@ -545,12 +619,37 @@ static bool IsExecutableTarget(uintptr_t addr, size_t) { return addr != 0; }
     std::memset(fg, 0, sizeof(fg));
     long long* speed = reinterpret_cast<long long*>(fg + kFallGirlMaxSpeedOffset);
     *speed = 393216; // pristine 6.0 in FP (RAW_ONE 65536)
+    long long* jumpImpulse =
+        reinterpret_cast<long long*>(fg + kFallGirlJumpImpulseOffset);
+    long long* jumpTimer =
+        reinterpret_cast<long long*>(fg + kFallGirlJumpTimerOffset);
+    int* coyote = reinterpret_cast<int*>(fg + kFallGirlCoyoteFrameOffset);
+    long long* dashPower =
+        reinterpret_cast<long long*>(fg + kFallGirlDashPowerOffset);
+    int* allowDash = reinterpret_cast<int*>(fg + kFallGirlAllowDashOffset);
+    int* canDash = reinterpret_cast<int*>(fg + kFallGirlCanDashOffset);
+    *jumpImpulse = 1000;
+    *jumpTimer = 12345;
+    *coyote = 7;
+    *dashPower = 500;
+    *allowDash = 0;
+    *canDash = 0;
+
+    // Local physics body: gravity scale 3, rest zero.
+    alignas(16) unsigned char body[0xC0];
+    std::memset(body, 0, sizeof(body));
+    int* gravity = reinterpret_cast<int*>(body + kBodyGravityScaleOffset);
+    long long* velY = reinterpret_cast<long long*>(body + kBodyVelocityYOffset);
+    *gravity = 3;
+    *velY = 0;
 
     alignas(16) unsigned char filter[0x28];
     std::memset(filter, 0, sizeof(filter));
     uint64_t localEntity = 0x1122334455667788ull;
     unsigned char* fgPtr = fg;
+    unsigned char* bodyPtr = body;
     std::memcpy(filter, &localEntity, 8);
+    std::memcpy(filter + kFilterBodyOffset, &bodyPtr, 8);
     std::memcpy(filter + kFilterFallGirlOffset, &fgPtr, 8);
 
     auto hook = reinterpret_cast<void (*)(void*, void*, const void*)>(HookMovementUpdate);
@@ -620,11 +719,71 @@ static bool IsExecutableTarget(uintptr_t addr, size_t) { return addr != 0; }
     hook((void*)0x1, filter, nullptr);
     g_LocalCaptured.store(true);
 
-    assert(g_DrainCalls == 7);
+    // Jump Height: impulse scaled and restored.
+    g_JumpHeight.enabled = true;
+    g_JumpHeight.value = 3.0f;
+    hook((void*)0x1, filter, nullptr);
+    assert(*jumpImpulse == 3000);
+    g_JumpHeight.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*jumpImpulse == 1000);
+
+    // Infinity Jump: coyote window + cooldown held at zero, restored.
+    g_InfinityJump.enabled = true;
+    hook((void*)0x1, filter, nullptr);
+    assert(*coyote == 0);
+    assert(*jumpTimer == 0);
+    g_InfinityJump.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*coyote == 7);
+    assert(*jumpTimer == 12345);
+
+    // Dash Boost: power scaled, dash availability forced, restored.
+    g_DashBoost.enabled = true;
+    g_DashBoost.value = 2.0f;
+    hook((void*)0x1, filter, nullptr);
+    assert(*dashPower == 1000);
+    assert(*allowDash == 1);
+    assert(*canDash == 1);
+    g_DashBoost.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*dashPower == 500);
+    assert(*allowDash == 0);
+    assert(*canDash == 0);
+
+    // Fly: gravity zeroed + Velocity.Y driven up; gravity restored on disable
+    // (velocity is sim state and is intentionally not restored).
+    g_Fly.enabled = true;
+    hook((void*)0x1, filter, nullptr);
+    assert(*gravity == 0);
+    assert(*velY == (long long)(2.0 * 65536));
+    g_Fly.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*gravity == 3);
+
+    // Low Gravity alone: same gravity write + restore.
+    g_LowGravity.enabled = true;
+    hook((void*)0x1, filter, nullptr);
+    assert(*gravity == 0);
+    g_LowGravity.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*gravity == 3);
+
+    // Slow Fall: downward speed clamped to the terminal cap.
+    *velY = -10 * 65536;
+    g_SlowFall.enabled = true;
+    hook((void*)0x1, filter, nullptr);
+    assert(*velY == -65536);
+    g_SlowFall.enabled = false;
+    hook((void*)0x1, filter, nullptr);
+    assert(*velY == -65536); // sim state: no restore by design
+
+    assert(g_DrainCalls == 19);
 '''
         self._compile(['ReadI64', 'WriteI64', 'ReadI32', 'WriteI32',
-                       'SyncFallGirlFields', 'TryCaptureLocal', 'CapturePlayerData',
-                       'SyncLocalFallGirl', 'HookMovementUpdate'],
+                       'SyncFallGirlFields', 'SyncBodyFields', 'TryCaptureLocal',
+                       'CapturePlayerData', 'SyncLocalFallGirl',
+                       'HookMovementUpdate'],
                       main, mocks)
 
     def test_player_captures_link_and_reset(self):
