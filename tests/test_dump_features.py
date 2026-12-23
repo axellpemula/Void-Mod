@@ -62,6 +62,13 @@ TARGETS = [
     ('BannerClient', 'public void ShowBannerView()', '4847434'),
     ('BannerClient', 'public virtual void LoadAd(AdRequest request)', '4846428'),
     ('AdManagerBannerClient', 'public override void LoadAd(AdRequest request)', '483EA90'),
+    # Battle cheats: instant win via the game's own CheatProvider + enemy
+    # kill through TankHealth.set_HealthPoints (DebugTool capture hooks).
+    ('CheatProvider', 'public void WinLevel()', '53CA004'),
+    ('TankHealth', 'public void set_HealthPoints(int value)', '50F5360'),
+    ('DebugTool', 'public void EnableTouchSequence()', '2B29D78'),
+    ('DebugTool', 'private void InitCheatProvider()', '2B2A980'),
+    ('DebugTool', 'private void OnSequenceCompleted()', '2B2B108'),
 ]
 
 # Every flag DisableLicensedFeatures must reset (UI states, shadows, queues,
@@ -222,9 +229,28 @@ class MenuTest(unittest.TestCase):
             'Auto Aim', 'Ready Shot', 'No Cooldown', 'Shots', 'Shot Speed',
             'Turn Time', 'No Wind', 'Bot Accuracy',
             'Free Chest', 'XP Boost', 'No Ads',
+            'Kill Enemies', 'Instant Win',
         ]
         for label in labels:
             self.assertIn(f'"{label}"', self.native)
+
+    def test_battle_cheats(self):
+        """Match page: enemy kill via TankHealth.set_HealthPoints (0x50F5360,
+        dump.cs:34974) and instant win via CheatProvider.WinLevel (0x53CA004,
+        dump.cs:120075). CheatProvider is captured from DebugTool._cheatProvider
+        (offset 0x30, dump.cs:1109781) through three passthrough hooks."""
+        for rva in ('0x50F5360', '0x53CA004', '0x2B29D78', '0x2B2A980', '0x2B2B108'):
+            self.assertIn(rva, self.native, f'missing battle RVA {rva}')
+        for citation in ('dump.cs:34974', 'dump.cs:120075', 'dump.cs:1109781',
+                         'dump.cs:34946', 'dump.cs:716935'):
+            self.assertIn(citation, self.native, f'missing citation {citation}')
+        self.assertIn('CaptureTankHealth', self.native)
+        self.assertIn('g_CheatProvider', self.native)
+        self.assertIn('HasFreshHealthCapture', self.native)
+        self.assertIn('kUnityCachedPtrOffset', self.native)
+        # Both one-shot buttons live behind the license-gated Match page.
+        self.assertIn('DoKillEnemies', self.native)
+        self.assertIn('DoInstantWin', self.native)
 
     def test_no_subway_leftovers(self):
         for stale in ('Jump No Limit', 'Power-ups', 'Game Flow', 'Free Revive',
@@ -432,6 +458,7 @@ bool IsPlayerHealth(void* instance) {
 }
 bool g_FakeIsPlayerTank = false;
 bool CallIsPlayerTank(void*) { return g_FakeIsPlayerTank; }
+void CaptureTankHealth(void*) {} // battle-capture registry mock (see native)
 
 ValueHook<int> g_TankHP(5000);
 ValueHook<bool> g_ApplyHit(false);
