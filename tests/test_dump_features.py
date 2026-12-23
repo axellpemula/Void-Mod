@@ -70,6 +70,10 @@ TARGETS = [
     ('DebugTool', 'private void InitCheatProvider()', '2B2A980'),
     ('DebugTool', 'private void OnSequenceCompleted()', '2B2B108'),
     ('DebugTool', 'private void OnButtonClicked(Corner corner)', '2B2B06C'),
+    # Collection cheats (CheatProvider, menu context).
+    ('CheatProvider', 'private void UnlockTanks()', '53D1D48'),
+    ('CheatProvider', 'private void GiveTankCards()', '53D2BE0'),
+    ('CheatProvider', 'private void GiveWeaponCards()', '53D2F98'),
 ]
 
 # Every flag DisableLicensedFeatures must reset (UI states, shadows, queues,
@@ -83,6 +87,7 @@ LICENSE_RESET_FLAGS = [
     'g_TurnRemaining', 'g_CurrentTimer', 'g_TimerDuration',
     'g_NoWind', 'g_WindPhysics', 'g_WindContext',
     'g_BotAccuracySvc', 'g_BotAccuracyData',
+    'g_MoveSpeed', 'g_InfiniteFuel',
     'g_WalletCoinsHook', 'g_WalletGemsHook', 'g_XpBoost',
 ]
 
@@ -231,6 +236,7 @@ class MenuTest(unittest.TestCase):
             'Turn Time', 'No Wind', 'Bot Accuracy',
             'Free Chest', 'XP Boost', 'No Ads',
             'Kill Enemies', 'Instant Win',
+            'Infinite Fuel', 'Move Speed', 'Unlock Tanks', 'Give Cards',
         ]
         for label in labels:
             self.assertIn(f'"{label}"', self.native)
@@ -268,6 +274,33 @@ class MenuTest(unittest.TestCase):
                               self.native.index('void DisableLicensedFeatures()') + 2500]
         self.assertIn('g_KillPending.store(0', disable)
         self.assertIn('g_WinPending.store(0', disable)
+
+    def test_mobility_and_collection(self):
+        """Move Speed + Infinite Fuel sync TankEngine fields (dump.cs:10342
+        speed 0x28, dump.cs:10352 gasReducePerSecond 0x3C, dump.cs:9633
+        Tank._engine 0xA8, getter belt dump.cs:10442) from player-gated Tank
+        hooks; Unlock Tanks / Give Cards call CheatProvider methods
+        (dump.cs:120282/120300/120303) drained on the game thread."""
+        for rva in ('0x53D1D48', '0x53D2BE0', '0x53D2F98', '0x52B35A8'):
+            self.assertIn(rva, self.native, f'missing mobility/collection RVA {rva}')
+        for citation in ('dump.cs:120282', 'dump.cs:120300', 'dump.cs:120303',
+                         'dump.cs:10342', 'dump.cs:10352', 'dump.cs:10358',
+                         'dump.cs:9633', 'dump.cs:10387', 'dump.cs:119612',
+                         'dump.cs:119616', 'dump.cs:10442', 'dump.cs:10361'):
+            self.assertIn(citation, self.native, f'missing citation {citation}')
+        self.assertIn('SyncEngineFields', self.native)
+        self.assertIn('g_UnlockPending', self.native)
+        self.assertIn('g_CardsPending', self.native)
+        # Menu drain: the wallet hook runs on the game thread in menus.
+        wallet = self.native[self.native.index('int HookWalletCoinsGet('):]
+        self.assertIn('RunBattleActions();', wallet[:wallet.index('\n}')])
+        # License loss drops the collection queue and disables mobility.
+        disable = self.native[self.native.index('void DisableLicensedFeatures()'):
+                              self.native.index('void DisableLicensedFeatures()') + 3000]
+        self.assertIn('g_UnlockPending.store(0', disable)
+        self.assertIn('g_CardsPending.store(0', disable)
+        self.assertIn('g_MoveSpeed.enabled = false', disable)
+        self.assertIn('g_InfiniteFuel.enabled = false', disable)
 
     def test_no_subway_leftovers(self):
         for stale in ('Jump No Limit', 'Power-ups', 'Game Flow', 'Free Revive',
@@ -476,6 +509,8 @@ bool IsPlayerHealth(void* instance) {
 bool g_FakeIsPlayerTank = false;
 bool CallIsPlayerTank(void*) { return g_FakeIsPlayerTank; }
 void CaptureTankHealth(void*) {} // battle-capture registry mock (see native)
+void RunBattleActions() {} // battle/collection queue drain mock (see native)
+void SyncEngineFields(void*) {} // TankEngine field-sync mock (see native)
 
 ValueHook<int> g_TankHP(5000);
 ValueHook<bool> g_ApplyHit(false);
