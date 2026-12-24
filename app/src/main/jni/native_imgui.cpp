@@ -313,6 +313,59 @@ static void* MakeProtectedDoubleZero() {
     return s;
 }
 
+// ---------------------------------------------------------------------------
+// Anti-cheat bypass (arena / arena 2v2): permanent background hex patches,
+// no UI row. AGENTS rule - gap >= 16 may patch a constant return only; the
+// three targets have gaps 936/984/748 and get `ret` / `return false`.
+// The arena flow's detector chain (CheckDataHackCmd.Execute ->
+// IsUserDataHack) is neutralised regardless of the heap switches
+// CheatTool.forEnableCheckHack (dump_il2cpp.cs:155154) and
+// LocalBanData.enableBanLocal (dump_il2cpp.cs:103291), which cannot be
+// patched statically. Applied while the license is valid (license-state
+// handler + hack_thread), restored by DisableLicensedFeatures otherwise.
+struct AntiCheatPatch {
+    uintptr_t rva;
+    const char* hex;  // AArch64 constant-return bytes
+    const char* cite; // dump_il2cpp.cs line of the patched method
+};
+static const AntiCheatPatch kAntiCheatPatches[] = {
+    // dump_il2cpp.cs:103783 CheckDataHackCmd.Execute -> ret (gap 936)
+    {0x23B3DE4, "C0035FD6", "dump_il2cpp.cs:103783"},
+    // dump_il2cpp.cs:103786 CheckDataHackCmd.IsUserDataHack -> false (gap 984)
+    {0x23B418C, "00008012C0035FD6", "dump_il2cpp.cs:103786"},
+    // dump_il2cpp.cs:294297 ChatUtils.IsUserDataHack -> false (gap 748)
+    {0x2A59A78, "00008012C0035FD6", "dump_il2cpp.cs:294297"},
+};
+// Written under g_ContextMutex; the Status page reads it for diagnostics.
+std::atomic<bool> g_AntiCheatApplied{false};
+
+// Caller holds g_ContextMutex. Idempotent; all-or-nothing: stays pending
+// until every target sits in an executable mapping (retried from hack_thread).
+static void ApplyAntiCheatBypassLocked() {
+    if (g_AntiCheatApplied.load(std::memory_order_relaxed)) return;
+    if (!g_LicenseValid) return;
+    for (const AntiCheatPatch& p : kAntiCheatPatches) {
+        const uintptr_t addr = getAbsoluteAddress("libil2cpp.so", p.rva);
+        if (!addr || !IsExecutableTarget(addr, 16)) return; // mappings not ready
+    }
+    for (const AntiCheatPatch& p : kAntiCheatPatches) {
+        patchOffset("libil2cpp.so", p.rva, p.hex, true);
+    }
+    g_AntiCheatApplied.store(true, std::memory_order_release);
+    LOGI("anti-cheat bypass active (%zu patches)", sizeof(kAntiCheatPatches) / sizeof(kAntiCheatPatches[0]));
+}
+
+// Caller holds g_ContextMutex. Restores the original bytes saved by
+// MemoryPatch so a lost license leaves no patched code behind.
+static void RestoreAntiCheatBypassLocked() {
+    if (!g_AntiCheatApplied.load(std::memory_order_relaxed)) return;
+    for (const AntiCheatPatch& p : kAntiCheatPatches) {
+        patchOffset("libil2cpp.so", p.rva, p.hex, false);
+    }
+    g_AntiCheatApplied.store(false, std::memory_order_release);
+    LOGI("anti-cheat bypass restored");
+}
+
 // Forward declarations for the drain used by several hooks.
 void DrainMetaActions();
 
@@ -993,6 +1046,7 @@ void DisableLicensedFeatures() {
     for (ValueHook<bool>* f : kBoolFeatures) f->enabled.store(false, std::memory_order_relaxed);
     for (ValueHook<float>* f : kFloatFeatures) f->enabled.store(false, std::memory_order_relaxed);
     g_WinFired.store(0, std::memory_order_release);
+    RestoreAntiCheatBypassLocked();
 }
 
 // Compact, draggable launcher. The split-V emblem is drawn as vectors so it
@@ -1240,6 +1294,8 @@ void RenderUI() {
         ImGui::Text("Hooks installed: %d/33", installedCount);
         if (installedCount < 33 && !g_InstallRetries.empty())
             ImGui::TextDisabled("Retrying failed installs...");
+        ImGui::Text("Anti-cheat bypass: %s",
+                    g_AntiCheatApplied.load(std::memory_order_relaxed) ? "active" : "off");
         ImGui::Spacing();
         ImGui::TextDisabled("God mode drops: %d", g_GodSkips.load(std::memory_order_relaxed));
     }
@@ -1310,6 +1366,8 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseState(JNIEnv* env, jclass, j
         g_LicenseExpiryMs = expiry;
         g_LicenseDeadline = GetMonotonicTimeSeconds() + (double)remaining / 1000.0;
         memset(g_LicenseInput, 0, sizeof(g_LicenseInput));
+        // Permanent background anti-cheat bypass: on with the license, no UI.
+        ApplyAntiCheatBypassLocked();
     } else {
         DisableLicensedFeatures();
         g_LicenseExpiryMs = 0;
@@ -1727,6 +1785,9 @@ void* hack_thread(void*) {
         // A toggle is available only when its capture chain installed; the
         // retry rounds below re-chain through FinalizeAvailability.
         FinalizeAvailability();
+        // Auto-login may already be valid before the first hook pass - start
+        // the permanent anti-cheat bypass as soon as mappings are ready.
+        ApplyAntiCheatBypassLocked();
         g_PatchesReady = true;
     }
     pthread_mutex_unlock(&g_ContextMutex);
@@ -1752,6 +1813,7 @@ void* hack_thread(void*) {
         g_InstallRetries.swap(pending);
         pthread_mutex_lock(&g_ContextMutex);
         FinalizeAvailability();
+        ApplyAntiCheatBypassLocked();
         pthread_mutex_unlock(&g_ContextMutex);
         LOGI("install retries round %d: %zu pending", round + 1, g_InstallRetries.size());
     }

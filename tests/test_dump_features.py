@@ -75,6 +75,7 @@ HOOK_RE = re.compile(
     r"InstallValueHook\((g_\w+Probe), (0x[0-9A-Fa-f]+), "
     r"reinterpret_cast<void\*>\((\w+)\)\);"
 )
+PATCH_RE = re.compile(r'\{(0x[0-9A-Fa-f]+), "([0-9A-Fa-f]+)", "(dump_il2cpp\.cs:\d+)"\}')
 DIRECT_RVA_RE = re.compile(r'getAbsoluteAddress\("libil2cpp\.so", (0x[0-9A-Fa-f]+)\)')
 CITE_RE = re.compile(r"dump_il2cpp\.cs:(\d+)")
 OFFSET_RE = re.compile(
@@ -238,6 +239,41 @@ class DumpTargets(unittest.TestCase):
         ):
             self.assertNotIn(stale, src, f"stale leftover: {stale}")
 
+    def test_anticheat_patch_targets(self):
+        """Anti-cheat bypass hex patches: existence, uniqueness, gap >= 16,
+        constant-return hex, and dump citation (AGENTS patch rule)."""
+        src = native_text()
+        block = slice_between(src, "kAntiCheatPatches[] = {", "};")
+        entries = PATCH_RE.findall(block)
+        self.assertEqual(len(entries), 3, "expected the three anti-cheat patches")
+        hook_rvas = {r for _p, r, _c, _cm in hook_calls()}
+        lines = dump_lines()
+        allowed_hex = {"C0035FD6", "00008012C0035FD6"}  # ret / mov w0,#0; ret
+        for rva_hex, hexbytes, cite in entries:
+            rva = int(rva_hex, 16)
+            with self.subTest(rva=rva_hex):
+                self.assertIn(hexbytes, allowed_hex,
+                              "patch must be a constant return (ret / false)")
+                self.assertIn(rva, dump_rvas(), f"patch RVA {rva_hex} missing from dump")
+                self.assertNotIn(rva, hook_rvas, "patch must not overlap a hook target")
+                gap = gap_to_next(rva)
+                self.assertGreaterEqual(gap, 16,
+                                        f"patch {rva_hex} gap {gap} < 16 (hook-only zone)")
+                m = CITE_RE.search(cite)
+                self.assertIsNotNone(m, f"{rva_hex}: patch lacks dump citation")
+                idx = int(m.group(1)) - 1
+                cited = lines[idx]
+                prev = lines[idx - 1] if idx > 0 else ""
+                self.assertIn(f"0x{rva:x}", (cited + "\n" + prev).lower(),
+                              f"{rva_hex}: cited line {m.group(1)} lacks the RVA")
+                self.assertTrue(
+                    "Execute()" in cited or "IsUserDataHack(" in cited,
+                    f"{rva_hex}: cited line is not the patched method: {cited.strip()}",
+                )
+        # The heap switches are documented as neutralised, not patched.
+        self.assertIn("forEnableCheckHack", src)
+        self.assertIn("enableBanLocal", src)
+
 
 # ---------------------------------------------------------------------------
 # 2. Menu: pages, labels, gating, availability
@@ -355,6 +391,27 @@ class LicenseWiring(unittest.TestCase):
         self.assertIn("kBoolFeatures", disable)
         self.assertIn("kFloatFeatures", disable)
         self.assertIn("g_WinFired", disable)
+        self.assertIn("RestoreAntiCheatBypassLocked", disable,
+                      "license loss must restore the anti-cheat hex patches")
+
+    def test_anticheat_bypass_license_gated_no_ui(self):
+        """Always-on means: applied on license valid (state handler +
+        hack_thread), never exposed as a toggle row."""
+        src = native_text()
+        state = slice_between(
+            src,
+            "Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseState",
+            "env->ReleaseStringUTFChars(message, chars);",
+        )
+        self.assertIn("ApplyAntiCheatBypassLocked", state,
+                      "license-valid path must (re)apply the bypass")
+        thread = slice_between(src, "void* hack_thread", "g_PatchesReady = true;")
+        self.assertIn("ApplyAntiCheatBypassLocked", thread,
+                      "hack_thread must apply the bypass once mappings are ready")
+        self.assertNotRegex(src, r'(Bool|Float)HookControl\("Anti',
+                            "bypass must not get a toggle row")
+        self.assertIn('ImGui::Text("Anti-cheat bypass: %s"', src,
+                      "Status page should show bypass diagnostics")
 
     def test_hack_tool_master_switch_touches_every_feature(self):
         src = native_text()
@@ -398,6 +455,8 @@ static uintptr_t getAbsoluteAddress(const char*, uintptr_t rva) {
     return 0;
 }
 static bool g_LicenseValid = true;
+static int g_RestoreCalls = 0;
+static void RestoreAntiCheatBypassLocked() { g_RestoreCalls++; }
 
 """
 
@@ -815,6 +874,7 @@ int main() {
         for (auto* f : kBoolFeatures) CHECK(!f->enabled.load());
         for (auto* f : kFloatFeatures) CHECK(!f->enabled.load());
         CHECK(g_WinFired.load() == 0);
+        CHECK(g_RestoreCalls >= 1);   // license loss restores the hex patches too
     }
     std::printf("harness OK\n");
     return 0;
