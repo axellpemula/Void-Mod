@@ -226,8 +226,18 @@ jobs:
             fi
 
             # --- Phase 0 audit + STOP gate on the real base APK ---
-            curl -sSfL --retry 3 -o base.apk "$BASE_APK_URL"
-            echo "::notice::Base APK downloaded: $(stat -c %s base.apk) bytes"
+            # Browser UA + content-type capture: some file hosts answer curl's
+            # default UA with an HTML interstitial instead of the APK bytes.
+            ctype=$(curl -sSfL --retry 3 \
+              -A "Mozilla/5.0 (Linux; Android 14; VoidMod-CI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36" \
+              -o base.apk -w '%{content_type}' "$BASE_APK_URL")
+            size=$(stat -c %s base.apk)
+            echo "::notice::Base APK downloaded: $size bytes (content-type: ${ctype:-unknown})"
+            magic=$(head -c 2 base.apk | od -An -tx1 | tr -d ' \n')
+            if [ "$magic" != "504b" ]; then
+              echo "::error::BASE_APK_URL did not return an APK: magic=$magic size=$size content-type=${ctype:-unknown}. The host served a non-zip page to the runner - re-check that the secret link is a direct-download URL for the game APK."
+              exit 1
+            fi
             echo "== ABI list =="
             unzip -l base.apk | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u
             if ! unzip -l base.apk | grep -q 'lib/arm64-v8a/libil2cpp.so'; then
