@@ -81,6 +81,7 @@ pthread_mutex_t g_HookInstallMutex = PTHREAD_MUTEX_INITIALIZER;
 // heals both transient mmap/mprotect/maps failures during game boot and
 // close-prologue overlaps that failed relocation on the first pass.
 std::vector<std::function<bool()>> g_InstallRetries;
+
 template <typename T> struct ValueHook {
     std::atomic<void*> original{nullptr};
     std::atomic<bool> enabled{false};
@@ -91,88 +92,150 @@ template <typename T> struct ValueHook {
 };
 
 // ---------------------------------------------------------------------------
-// Stumble Guys feature states. dump.cs is the Stumble Guys dump (Image 0
-// Stumble.Runtime, Image 1 quantum.code); techniques follow the dump.cs RVA
-// gap rule - hooks only, no constant-return patches. Instance field offsets
-// are cited per field and never mixed with RVAs. FP is an 8-byte fixed-point
-// (dump.cs:1006008 SIZE = 8, RAW_ONE 65536); QBoolean is a 4-byte int
-// (dump.cs:807838 SIZE = 4).
+// Shadow Hunter: Lost World feature states. dump_il2cpp.cs is the game dump
+// (Image 0 Assembly-CSharp, TypeDefIndex 0-11646 = game code); every hook
+// cites its verified dump_il2cpp.cs line and each target was gap-checked
+// (>= 16 bytes to the next RVA). Instance field offsets are cited per field
+// and never mixed with RVAs. Techniques: hooks only, no constant patches.
 // ---------------------------------------------------------------------------
 
-// Player page: local FallGirl + PhysicsBody3D field sync from the tick.
-ValueHook<float> g_MoveSpeed(1.0f);  // dump.cs:294305 FallGirl.MaxSpeed 0x118
-ValueHook<bool> g_NoStun(false);     // dump.cs:294334 FallGirl.Stunned 0x94
-ValueHook<bool> g_Godmode(false);    // dump.cs:294286 FallGirl.Invincible 0x5C
-ValueHook<float> g_JumpHeight(1.0f); // dump.cs:294298 FallGirl.JumpImpulse 0x100
-ValueHook<bool> g_InfinityJump(false); // dump.cs:294267 FallGirl.CoyoteFrame 0x8
-ValueHook<bool> g_LowGravity(false); // dump.cs:806537 PhysicsBody3D gravity 0x10
-ValueHook<float> g_Fly(2.0f);        // dump.cs:806548 PhysicsBody3D.Velocity 0x88
-ValueHook<float> g_DashBoost(1.0f);  // dump.cs:294271 FallGirl.DashPower 0xD8
-ValueHook<bool> g_SlowFall(false);   // dump.cs:806548 PhysicsBody3D.Velocity 0x88
-
-// Capture-only hooks (never enabled): raw install results chain feature
+// Capture-only probes (never enabled): raw install results chain feature
 // availability in FinalizeAvailability.
-ValueHook<bool> g_StateProbe(false);     // dump.cs:41670 GameManager.OnGameplayStateChanged
-ValueHook<bool> g_MovementProbe(false);  // dump.cs:333352 MovementSystem.Update
-ValueHook<bool> g_SetStateProbe(false);  // dump.cs:294499 FallGirlPlayerData.SetGameState
-ValueHook<bool> g_IsPlayingProbe(false); // dump.cs:294502 FallGirlPlayerData.IsPlaying
-ValueHook<bool> g_AiMoveProbe(false);    // dump.cs:333403 MovementSystem.ShouldUseAiMovement
+ValueHook<bool> g_RecvDmgProbe(false);      // HealthComponent.ReceiveDamage
+ValueHook<bool> g_CalcProbe(false);         // DamageFormula.Calculate
+ValueHook<bool> g_FindProbe(false);         // BattleUtils.FindTarget
+ValueHook<bool> g_CastableProbe(false);     // SkillCastingRequirement.IsCastable
+ValueHook<bool> g_BaseFloatProbe(false);    // Stats.get_BaseFloatValue
+ValueHook<bool> g_BakeFloatProbe(false);    // Stats.BakeFloatValue
+ValueHook<bool> g_WinProbe(false);          // DungeonEffectGoNextStageSystem.Win
+ValueHook<bool> g_AddPTProbe(false);        // MainCharacterData.AddPlayTime
+ValueHook<bool> g_AddPTUProbe(false);       // UserData.AddPlayTime
+ValueHook<bool> g_StarsQProbe(false);       // NodeProgress.IsCompletedStar
+ValueHook<bool> g_StarsSetProbe(false);     // NodeProgress.SetCompletedStar
+ValueHook<bool> g_CheckAvailProbe(false);   // UserDataUtils.CheckMainCharacterDataAvailable
+ValueHook<bool> g_ValidateCostumeProbe(false); // ValidateUserDataCmd.ValidateCostumeData
+ValueHook<bool> g_HasUnlockedProbe(false);  // FeatureUnlockedData.HasUnlocked
+ValueHook<bool> g_UnlockFeatProbe(false);   // FeatureUtils.IsUnlockFeature
+ValueHook<bool> g_SocketTypeProbe(false);   // SphereSocketTypeInfo.get_Type
+ValueHook<bool> g_SphereRarityProbe(false); // SphereCollectData.get_Rarity
+ValueHook<bool> g_AscendCapDProbe(false);   // WorldRankUtils.GetAscendRarityCap (Difficulty)
+ValueHook<bool> g_AscendCapMProbe(false);   // WorldRankUtils.GetAscendRarityCap (MainCharacterData)
+ValueHook<bool> g_EvolveCapDProbe(false);   // WorldRankUtils.GetEvolveRarityCap (Difficulty)
+ValueHook<bool> g_EvolveCapMProbe(false);   // WorldRankUtils.GetEvolveRarityCap (MainCharacterData)
+ValueHook<bool> g_UpCostProbe(false);       // UpgradeItemLogic.GetUpgradeCost
+ValueHook<bool> g_GetPriceProbe(false);     // EquipmentLevelUpPrice.GetPrice
+ValueHook<bool> g_ConsumeProbe(false);      // ResourceDataExtension.ConsumeValue
+ValueHook<bool> g_GachaDataProbe(false);    // GachaEventDrawLogic.GetGachaEventData
+ValueHook<bool> g_RandomPickProbe(false);   // GachaEventDrawLogic.RandomPick
+ValueHook<bool> g_LevelUpCountProbe(false); // InstantLevelUpEquipmentView.LevelUpCount
+ValueHook<bool> g_CapDProbe(false);         // WorldRankUtils.GetEquipmentLevelCap (Difficulty)
+ValueHook<bool> g_CapMProbe(false);         // WorldRankUtils.GetEquipmentLevelCap (MainCharacterData)
+ValueHook<bool> g_SubStatProbe(false);      // AncientWeaponUtils.GetSubStatScale
+ValueHook<bool> g_BannedProbe(false);       // OnBannedByBlacklistCmd.Execute
+ValueHook<bool> g_FinishSetupProbe(false);  // DungeonEffectGoNextStageSystem.FinishSetupDungeon
+ValueHook<bool> g_SpawnProbe(false);        // DungeonFactory spawn handler
 
-// Round action queue: button presses only set flags; RunQueuedActions()
-// drains them on the game thread (state/movement/data hooks).
-std::atomic<int> g_EliminatePending{0};
-std::atomic<int> g_QualifyPending{0};
-std::atomic<int> g_EliminateFired{-1}; // -1 idle, >=0 opponents, -2 failed
-std::atomic<int> g_QualifyFired{0};    // 0 idle, 1 applied, -2 failed
+// Combat page.
+ValueHook<bool> g_GodMode(false);     // dump_il2cpp.cs:93905 ReceiveDamage gate
+ValueHook<float> g_HighDmg(2.0f);     // dump_il2cpp.cs:93106 Calculate powerScale
+ValueHook<bool> g_Invisible(false);   // dump_il2cpp.cs:383916 FindTarget -> null
+ValueHook<bool> g_NoCooldown(false);  // dump_il2cpp.cs:83093 IsCastable -> true
+ValueHook<float> g_AtkSpeed(2.0f);    // Stats AtkSpeed=27 (dump_il2cpp.cs:164779)
+ValueHook<bool> g_InstantWin(false);  // dump_il2cpp.cs:154963 Win()
+
+// Adventure page.
+ValueHook<float> g_MaxLevel(100.0f);   // MainCharacterData.level 0x10 (dump_il2cpp.cs:101132)
+ValueHook<float> g_Playtime(0.0f);     // MainCharacterData.playTime 0x7C (dump_il2cpp.cs:101147)
+ValueHook<float> g_MaxSetLevel(999.0f);// level cap + instant level-up count
+ValueHook<bool> g_Stars3(false);       // NodeProgress starCompleted (dump_il2cpp.cs:91507)
+ValueHook<bool> g_AllChars(false);     // dump_il2cpp.cs:102882 availability -> true
+ValueHook<bool> g_AllCostumes(false);  // dump_il2cpp.cs:99346 validation skip
+ValueHook<bool> g_CoreMenu(false);     // dump_il2cpp.cs:277876/277939 unlock -> true
+ValueHook<bool> g_AllElements(false);  // SphereSocketTypeInfo.maxCount 0x18 (dump_il2cpp.cs:120023)
+ValueHook<bool> g_OrbMax(false);       // SphereCollectData.get_Rarity -> Ultimate (dump_il2cpp.cs:324617)
+ValueHook<bool> g_AutoAscended(false); // ascend/evolve rarity cap -> Ultimate
+ValueHook<bool> g_Unbanned(false);     // dump_il2cpp.cs:33542 ban cmd skip
+
+// Economy page.
+ValueHook<bool> g_FreeAncient(false);  // GetUpgradeCost -> 0 + material refund
+ValueHook<bool> g_FreeSet(false);      // GetPrice -> 0 + material refund
+ValueHook<bool> g_UnlimTickets(false); // GachaEventData.ticketData refund
+ValueHook<bool> g_UnlimKeys(false);    // KeyData.curKey = maxKey (dump_il2cpp.cs:150958)
+ValueHook<bool> g_FreeOpals(false);    // UserData.AncientOpalData refund (dump_il2cpp.cs:102468)
+ValueHook<float> g_GachaPick(0.0f);    // RandomPick reward index
+ValueHook<bool> g_AllRarities(false);  // RandomPick -> last (top-tier) entry
+ValueHook<float> g_StatScale(2.0f);    // offensive StatsType family scale
+ValueHook<float> g_SubStatMax(4.0f);   // AncientWeaponUtils.GetSubStatScale scale
 
 // Runtime captures (game thread writes; render thread reads atomics only).
-std::atomic<void*> g_GameTargetManager{nullptr};
-std::atomic<bool> g_LocalCaptured{false};
-std::atomic<uint64_t> g_LocalEntity{0};  // EntityRef raw 8 (dump.cs:802701 SIZE 8)
-std::atomic<uint32_t> g_LocalPlayer{0};  // PlayerRef raw 4 (dump.cs:808090 SIZE 4)
-std::atomic<void*> g_LocalData{nullptr}; // local FallGirlPlayerData snapshot
-std::atomic<void*> g_Frame{nullptr};     // last seen Quantum Frame*
-std::atomic<unsigned char> g_GameplayState{0}; // GameplayState (dump.cs:276928)
-std::atomic<int> g_SnapCount{0};
-// Match-page diagnostics (screen is the only channel without logcat).
-std::atomic<int> g_SyncGateHits{0};      // movement ticks where gate matched
-std::atomic<int> g_SyncGateMisses{0};    // captured but entity mismatch
-std::atomic<uint64_t> g_LastFilterEntity{0}; // last filter.e raw seen
+std::atomic<void*> g_MainData{nullptr};      // MainCharacterData instance
+std::atomic<void*> g_UserData{nullptr};      // UserData instance
+std::atomic<void*> g_TicketData{nullptr};    // GachaEventData.ticketData (ResourceData)
+std::atomic<void*> g_GoNextSystem{nullptr};  // DungeonEffectGoNextStageSystem
+std::atomic<int> g_LocalEntityId{0};         // local hero Entity.id (dump_il2cpp.cs:83436)
+std::atomic<bool> g_HasLocalId{false};
+std::atomic<int> g_WinFired{0};              // 0 idle, 1 fired, -1 not ready
+std::atomic<int> g_GodSkips{0};              // damage instances dropped (diagnostics)
+constexpr int kSocketCap = 16;
+std::atomic<void*> g_SocketInfos[kSocketCap];
+std::atomic<int> g_SocketCount{0};
 
-// Per-player FallGirlPlayerData snapshots (atomic slots): enough for a full
-// lobby, round-robined when full.
-struct PlayerSnap {
-    std::atomic<void*> data{nullptr};
-    std::atomic<uint32_t> player{0};
+// Field offsets (instance layout - never RVAs).
+constexpr std::uintptr_t kMcdLevel = 0x10;        // dump_il2cpp.cs:101132
+constexpr std::uintptr_t kMcdPlayTime = 0x7C;     // dump_il2cpp.cs:101147
+constexpr std::uintptr_t kMcdKeyData = 0x80;      // dump_il2cpp.cs:101148
+constexpr std::uintptr_t kKeyMax = 0x14;          // dump_il2cpp.cs:150957
+constexpr std::uintptr_t kKeyCur = 0x18;          // dump_il2cpp.cs:150958
+constexpr std::uintptr_t kUdOpalData = 0x80;      // dump_il2cpp.cs:102468
+constexpr std::uintptr_t kTicketData = 0x18;      // dump_il2cpp.cs:272268
+constexpr std::uintptr_t kDmgCasterId = 0x28;     // dump_il2cpp.cs:82208
+constexpr std::uintptr_t kSpawnEntity = 0x18;     // dump_il2cpp.cs:266168
+constexpr std::uintptr_t kSpawnBasicStats = 0x28; // dump_il2cpp.cs:266170
+constexpr std::uintptr_t kEntityId = 0x10;        // dump_il2cpp.cs:83436
+constexpr std::uintptr_t kSocketMaxCount = 0x18;  // dump_il2cpp.cs:120023
+constexpr std::uintptr_t kStatsType = 0x10;       // dump_il2cpp.cs:164535
+constexpr std::uintptr_t kListItems = 0x10;       // List<T>._items (dump_il2cpp.cs:476360)
+constexpr std::uintptr_t kListSize = 0x18;        // List<T>._size (dump_il2cpp.cs:476361)
+constexpr int kStatsTypeAtkSpeed = 27;            // dump_il2cpp.cs:164779
+constexpr int kEntityRoleHero = 2;                // dump_il2cpp.cs:266156
+constexpr int kRarityUltimate = 6;                // dump_il2cpp.cs:324617
+constexpr int kAddReasonDeveloper = 4;            // dump_il2cpp.cs:99855
+constexpr int kMaxSetLevelCount = 999;
+
+// DamageFormula.Result mirrors the dump struct (dump_il2cpp.cs:92793,
+// size 0x24 -> returned via sret; the identical declaration keeps the ABI).
+struct DmgResult {
+    float totalDmg;
+    float finalHpLost;
+    bool isCrit;
+    float shieldLost;
+    float fireHpLost;
+    float lightningHpLost;
+    float poisonHpLost;
+    float iceHpLost;
+    float physicsHpLoss;
 };
-constexpr int kPlayerSnapCap = 32;
-PlayerSnap g_PlayerSnaps[kPlayerSnapCap];
-std::atomic<int> g_SnapCursor{0};
 
-template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
-    void* original = state.original.load(std::memory_order_acquire);
-    if (!original) {
-        pthread_mutex_lock(&g_HookInstallMutex);
-        original = state.original.load(std::memory_order_acquire);
-        pthread_mutex_unlock(&g_HookInstallMutex);
-    }
-    return original;
+template <typename T> T* GetPtr(const unsigned char* base, std::uintptr_t off) {
+    T* v = nullptr;
+    std::memcpy(&v, base + off, sizeof(void*));
+    return v;
+}
+static int ReadI32(const unsigned char* base, std::uintptr_t off) {
+    int v = 0;
+    std::memcpy(&v, base + off, sizeof(v));
+    return v;
+}
+static void WriteI32(unsigned char* base, std::uintptr_t off, int v) {
+    std::memcpy(base + off, &v, sizeof(v));
+}
+static void WriteF32(unsigned char* base, std::uintptr_t off, float v) {
+    std::memcpy(base + off, &v, sizeof(v));
+}
+static void WritePtr(unsigned char* base, std::uintptr_t off, void* v) {
+    std::memcpy(base + off, &v, sizeof(void*));
 }
 
-template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const void* method) {
-    using Original = T (*)(void*, const void*);
-    void* original = GetHookOriginal(state);
-    if (!original) return T();
-    if (instance && state.enabled.load(std::memory_order_relaxed))
-        return state.value.load(std::memory_order_relaxed);
-    return reinterpret_cast<Original>(original)(instance, method);
-}
-
-// Game-specific detours moved to the Stumble Guys game layer below,
-// after IsExecutableTarget and the install helpers.
-
-// Do not read an RVA outside a readable executable libil2cpp mapping. This is
-// not a build-identity check: offsets still require the exact matching game.
 bool IsExecutableTarget(uintptr_t address, size_t size) {
     if (!address || !size || address > UINTPTR_MAX - size) return false;
     FILE* maps = fopen("/proc/self/maps", "r");
@@ -218,518 +281,39 @@ template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, 
     });
 }
 
-// --- Stumble Guys game layer ------------------------------------------------
-// Captures, detours and one-shot actions. All game code runs on the Unity
-// game thread; the ImGui render thread only flips atomics (queue pattern).
-void RunQueuedActions(); // defined at the end of this section
-void TryCaptureLocal();  // defined in the capture section
-
-// --- Mobility sync: FallGirl + PhysicsBody3D field writes from the tick ----
-// FallGirl component offsets (class dump.cs:294252): MaxSpeed FP8 0x118
-// (dump.cs:294305), SpeedMultiplier FP8 0x140 (dump.cs:294323),
-// MaxSpeedMultiplier FP8 0x120 (dump.cs:294306), Acceleration FP8 0xC0
-// (dump.cs:294258), JumpImpulse FP8 0x100 (dump.cs:294298), JumpTimer FP8
-// 0x108 (dump.cs:294299), CoyoteFrame int 0x8 (dump.cs:294267), DashPower
-// FP8 0xD8 (dump.cs:294271), AllowDash QBoolean4 0x48 (dump.cs:294259),
-// CanDash 0x4C (dump.cs:294262), Invincible 0x5C (dump.cs:294286),
-// StunEffectActive 0x90 / Stunned 0x94 (dump.cs:294328 / dump.cs:294334),
-// StunEffectTimer 0x158 / StunTimer 0x160 (dump.cs:294330 / dump.cs:294333).
-// MovementFilter (dump.cs:333316): PhysicsBody3D* b at 0x10 (dump.cs:333321),
-// FallGirl* fg at 0x20 (dump.cs:333323).
-// PhysicsBody3D (SIZE 184, dump.cs:806524): _gravityScaleRawInt int 0x10
-// (dump.cs:806537), Velocity FPVector3 0x88 (dump.cs:806548; Y at +8,
-// FPVector3 Y 0x8 dump.cs:1005828).
-constexpr std::uintptr_t kFallGirlMaxSpeedOffset = 0x118;
-constexpr std::uintptr_t kFallGirlSpeedMultiplierOffset = 0x140;
-constexpr std::uintptr_t kFallGirlMaxSpeedMultiplierOffset = 0x120;
-constexpr std::uintptr_t kFallGirlAccelerationOffset = 0xC0;
-constexpr std::uintptr_t kFallGirlJumpImpulseOffset = 0x100;
-constexpr std::uintptr_t kFallGirlJumpTimerOffset = 0x108;
-constexpr std::uintptr_t kFallGirlCoyoteFrameOffset = 0x8;
-constexpr std::uintptr_t kFallGirlDashPowerOffset = 0xD8;
-constexpr std::uintptr_t kFallGirlAllowDashOffset = 0x48;
-constexpr std::uintptr_t kFallGirlCanDashOffset = 0x4C;
-constexpr std::uintptr_t kFallGirlInvincibleOffset = 0x5C;
-constexpr std::uintptr_t kFallGirlStunEffectActiveOffset = 0x90;
-constexpr std::uintptr_t kFallGirlStunnedOffset = 0x94;
-constexpr std::uintptr_t kFallGirlStunEffectTimerOffset = 0x158;
-constexpr std::uintptr_t kFallGirlStunTimerOffset = 0x160;
-constexpr std::uintptr_t kFilterBodyOffset = 0x10;       // PhysicsBody3D*
-constexpr std::uintptr_t kFilterFallGirlOffset = 0x20;
-constexpr std::uintptr_t kBodyGravityScaleOffset = 0x10; // int raw
-constexpr std::uintptr_t kBodyVelocityYOffset = 0x90;    // Velocity.Y FP8
-constexpr long long kRawOne = 65536;                     // FP RAW_ONE
-constexpr long long kSlowFallCapRaw = 65536;             // 1.0 unit/tick
-
-// Pristine values are saved on first sight per FallGirl instance and only
-// restored for fields this mod actually rewrote (dirty flags) - a value the
-// game itself changed while the toggle was off is never clobbered.
-struct FallGirlSyncState {
-    void* fg = nullptr;
-    long long maxSpeedRaw = 0;
-    long long speedMultiplierRaw = 0;
-    long long maxSpeedMultiplierRaw = 0;
-    long long accelerationRaw = 0;
-    long long jumpImpulseRaw = 0;
-    long long jumpTimerRaw = 0;
-    int coyoteFrame = 0;
-    long long dashPowerRaw = 0;
-    int allowDash = 0;
-    int canDash = 0;
-    int invincible = 0;
-    int stunEffectActive = 0;
-    int stunned = 0;
-    long long stunEffectTimerRaw = 0;
-    long long stunTimerRaw = 0;
-    bool saved = false;
-    bool speedDirty = false;   // MaxSpeed + SpeedMultiplier + Accel family
-    bool jumpHeightDirty = false;
-    bool infinityDirty = false;
-    bool dashDirty = false;
-    bool stunDirty = false;
-    bool godDirty = false;
-};
-FallGirlSyncState g_FallGirlSync; // game thread only
-
-// PhysicsBody3D pristine state (gravity scale is config-like: save once and
-// restore on disable; Velocity writes are live sim state and are not
-// restored - the sim rewrites them every step once a toggle stops).
-struct BodySyncState {
-    void* body = nullptr;
-    int gravityScaleRaw = 0;
-    bool saved = false;
-    bool gravityDirty = false;
-};
-BodySyncState g_BodySync; // game thread only
-
-static long long ReadI64(const unsigned char* base, std::uintptr_t off) {
-    long long v = 0;
-    std::memcpy(&v, base + off, sizeof(v));
-    return v;
-}
-static void WriteI64(unsigned char* base, std::uintptr_t off, long long v) {
-    std::memcpy(base + off, &v, sizeof(v));
-}
-static int ReadI32(const unsigned char* base, std::uintptr_t off) {
-    int v = 0;
-    std::memcpy(&v, base + off, sizeof(v));
-    return v;
-}
-static void WriteI32(unsigned char* base, std::uintptr_t off, int v) {
-    std::memcpy(base + off, &v, sizeof(v));
+// ProtectedInt/ProtectedDouble are { string v } structs (dump_il2cpp.cs:102892
+// / dump_il2cpp.cs:102931): build one through the game's own Parse/ctor so the
+// encrypted string format stays intact. MethodInfo* is unused by these bodies
+// (same direct-call convention as the rest of this mod).
+static void* MakeProtectedInt(int value) {
+    static std::atomic<void*> cached{nullptr};
+    void* s = cached.load(std::memory_order_acquire);
+    if (s) return s;
+    using ParseFn = void* (*)(int, const void*);
+    const uintptr_t addr = getAbsoluteAddress("libil2cpp.so", 0x23ADB20);
+    if (!addr || !IsExecutableTarget(addr, 16)) return nullptr;
+    s = reinterpret_cast<ParseFn>(addr)(value, nullptr);
+    if (s) cached.store(s, std::memory_order_release);
+    return s;
 }
 
-void SyncFallGirlFields(void* fg) {
-    if (!fg) return;
-    unsigned char* p = static_cast<unsigned char*>(fg);
-    if (g_FallGirlSync.fg != fg) {
-        g_FallGirlSync = FallGirlSyncState{};
-        g_FallGirlSync.fg = fg;
-    }
-    if (!g_FallGirlSync.saved) {
-        g_FallGirlSync.maxSpeedRaw = ReadI64(p, kFallGirlMaxSpeedOffset);
-        g_FallGirlSync.invincible = ReadI32(p, kFallGirlInvincibleOffset);
-        g_FallGirlSync.stunEffectActive = ReadI32(p, kFallGirlStunEffectActiveOffset);
-        g_FallGirlSync.stunned = ReadI32(p, kFallGirlStunnedOffset);
-        g_FallGirlSync.stunEffectTimerRaw = ReadI64(p, kFallGirlStunEffectTimerOffset);
-        g_FallGirlSync.stunTimerRaw = ReadI64(p, kFallGirlStunTimerOffset);
-        g_FallGirlSync.speedMultiplierRaw =
-            ReadI64(p, kFallGirlSpeedMultiplierOffset);
-        g_FallGirlSync.maxSpeedMultiplierRaw =
-            ReadI64(p, kFallGirlMaxSpeedMultiplierOffset);
-        g_FallGirlSync.accelerationRaw = ReadI64(p, kFallGirlAccelerationOffset);
-        g_FallGirlSync.jumpImpulseRaw = ReadI64(p, kFallGirlJumpImpulseOffset);
-        g_FallGirlSync.jumpTimerRaw = ReadI64(p, kFallGirlJumpTimerOffset);
-        g_FallGirlSync.coyoteFrame = ReadI32(p, kFallGirlCoyoteFrameOffset);
-        g_FallGirlSync.dashPowerRaw = ReadI64(p, kFallGirlDashPowerOffset);
-        g_FallGirlSync.allowDash = ReadI32(p, kFallGirlAllowDashOffset);
-        g_FallGirlSync.canDash = ReadI32(p, kFallGirlCanDashOffset);
-        g_FallGirlSync.saved = true;
-    }
-    // Move Speed: one slider scales the whole speed family (cap, runtime
-    // multiplier, cap multiplier, acceleration) - no second speed feature.
-    if (g_MoveSpeed.enabled.load(std::memory_order_relaxed)) {
-        const double mult = g_MoveSpeed.value.load(std::memory_order_relaxed);
-        const struct { std::uintptr_t off; long long pristine; } speedFields[] = {
-            {kFallGirlMaxSpeedOffset, g_FallGirlSync.maxSpeedRaw},
-            {kFallGirlSpeedMultiplierOffset, g_FallGirlSync.speedMultiplierRaw},
-            {kFallGirlMaxSpeedMultiplierOffset,
-             g_FallGirlSync.maxSpeedMultiplierRaw},
-            {kFallGirlAccelerationOffset, g_FallGirlSync.accelerationRaw},
-        };
-        for (const auto& f : speedFields) {
-            const long long target = (long long)((double)f.pristine * mult);
-            if (ReadI64(p, f.off) != target) WriteI64(p, f.off, target);
-        }
-        g_FallGirlSync.speedDirty = true;
-    } else if (g_FallGirlSync.speedDirty) {
-        WriteI64(p, kFallGirlMaxSpeedOffset, g_FallGirlSync.maxSpeedRaw);
-        WriteI64(p, kFallGirlSpeedMultiplierOffset,
-                 g_FallGirlSync.speedMultiplierRaw);
-        WriteI64(p, kFallGirlMaxSpeedMultiplierOffset,
-                 g_FallGirlSync.maxSpeedMultiplierRaw);
-        WriteI64(p, kFallGirlAccelerationOffset, g_FallGirlSync.accelerationRaw);
-        g_FallGirlSync.speedDirty = false;
-    }
-    // Jump Height: scale the jump impulse (pristine x slider).
-    if (g_JumpHeight.enabled.load(std::memory_order_relaxed)) {
-        const double mult = g_JumpHeight.value.load(std::memory_order_relaxed);
-        const long long target =
-            (long long)((double)g_FallGirlSync.jumpImpulseRaw * mult);
-        if (ReadI64(p, kFallGirlJumpImpulseOffset) != target)
-            WriteI64(p, kFallGirlJumpImpulseOffset, target);
-        g_FallGirlSync.jumpHeightDirty = true;
-    } else if (g_FallGirlSync.jumpHeightDirty) {
-        WriteI64(p, kFallGirlJumpImpulseOffset, g_FallGirlSync.jumpImpulseRaw);
-        g_FallGirlSync.jumpHeightDirty = false;
-    }
-    // Infinity Jump (safe coyote variant, no extra hook): hold the coyote
-    // window and the jump cooldown at zero so a press is allowed mid-air;
-    // restore pristine once on disable.
-    if (g_InfinityJump.enabled.load(std::memory_order_relaxed)) {
-        if (ReadI32(p, kFallGirlCoyoteFrameOffset) != 0)
-            WriteI32(p, kFallGirlCoyoteFrameOffset, 0);
-        if (ReadI64(p, kFallGirlJumpTimerOffset) != 0)
-            WriteI64(p, kFallGirlJumpTimerOffset, 0);
-        g_FallGirlSync.infinityDirty = true;
-    } else if (g_FallGirlSync.infinityDirty) {
-        WriteI32(p, kFallGirlCoyoteFrameOffset, g_FallGirlSync.coyoteFrame);
-        WriteI64(p, kFallGirlJumpTimerOffset, g_FallGirlSync.jumpTimerRaw);
-        g_FallGirlSync.infinityDirty = false;
-    }
-    // Dash Boost: scale DashPower and hold dash availability while enabled.
-    if (g_DashBoost.enabled.load(std::memory_order_relaxed)) {
-        const double mult = g_DashBoost.value.load(std::memory_order_relaxed);
-        const long long target =
-            (long long)((double)g_FallGirlSync.dashPowerRaw * mult);
-        if (ReadI64(p, kFallGirlDashPowerOffset) != target)
-            WriteI64(p, kFallGirlDashPowerOffset, target);
-        if (ReadI32(p, kFallGirlAllowDashOffset) != 1)
-            WriteI32(p, kFallGirlAllowDashOffset, 1);
-        if (ReadI32(p, kFallGirlCanDashOffset) != 1)
-            WriteI32(p, kFallGirlCanDashOffset, 1);
-        g_FallGirlSync.dashDirty = true;
-    } else if (g_FallGirlSync.dashDirty) {
-        WriteI64(p, kFallGirlDashPowerOffset, g_FallGirlSync.dashPowerRaw);
-        WriteI32(p, kFallGirlAllowDashOffset, g_FallGirlSync.allowDash);
-        WriteI32(p, kFallGirlCanDashOffset, g_FallGirlSync.canDash);
-        g_FallGirlSync.dashDirty = false;
-    }
-    // No Stun: keep stun state clear while enabled; restore pristine once on
-    // disable - the game manages stun again from there.
-    if (g_NoStun.enabled.load(std::memory_order_relaxed)) {
-        if (ReadI32(p, kFallGirlStunnedOffset) != 0)
-            WriteI32(p, kFallGirlStunnedOffset, 0);
-        if (ReadI32(p, kFallGirlStunEffectActiveOffset) != 0)
-            WriteI32(p, kFallGirlStunEffectActiveOffset, 0);
-        if (ReadI64(p, kFallGirlStunTimerOffset) != 0)
-            WriteI64(p, kFallGirlStunTimerOffset, 0);
-        if (ReadI64(p, kFallGirlStunEffectTimerOffset) != 0)
-            WriteI64(p, kFallGirlStunEffectTimerOffset, 0);
-        g_FallGirlSync.stunDirty = true;
-    } else if (g_FallGirlSync.stunDirty) {
-        WriteI32(p, kFallGirlStunnedOffset, g_FallGirlSync.stunned);
-        WriteI32(p, kFallGirlStunEffectActiveOffset,
-                 g_FallGirlSync.stunEffectActive);
-        WriteI64(p, kFallGirlStunTimerOffset, g_FallGirlSync.stunTimerRaw);
-        WriteI64(p, kFallGirlStunEffectTimerOffset,
-                 g_FallGirlSync.stunEffectTimerRaw);
-        g_FallGirlSync.stunDirty = false;
-    }
-    // Godmode: Invincible = 1 (QBoolean 4-byte int) while enabled.
-    if (g_Godmode.enabled.load(std::memory_order_relaxed)) {
-        if (ReadI32(p, kFallGirlInvincibleOffset) != 1)
-            WriteI32(p, kFallGirlInvincibleOffset, 1);
-        g_FallGirlSync.godDirty = true;
-    } else if (g_FallGirlSync.godDirty) {
-        WriteI32(p, kFallGirlInvincibleOffset, g_FallGirlSync.invincible);
-        g_FallGirlSync.godDirty = false;
-    }
+static void* MakeProtectedDoubleZero() {
+    using CtorFn = void (*)(void*, double, const void*);
+    const uintptr_t addr = getAbsoluteAddress("libil2cpp.so", 0x239A8EC);
+    if (!addr || !IsExecutableTarget(addr, 16)) return nullptr;
+    alignas(8) unsigned char buf[8] = {0};
+    reinterpret_cast<CtorFn>(addr)(buf, 0.0, nullptr);
+    void* s = nullptr;
+    std::memcpy(&s, buf, sizeof(void*));
+    return s;
 }
 
-// PhysicsBody3D writes: fly drives Velocity.Y up (no restore - sim state),
-// low gravity zeroes the gravity scale (config-like: restored once), slow
-// fall clamps downward speed to a terminal cap.
-void SyncBodyFields(void* body) {
-    if (!body) return;
-    unsigned char* p = static_cast<unsigned char*>(body);
-    if (g_BodySync.body != body) {
-        g_BodySync = BodySyncState{};
-        g_BodySync.body = body;
-    }
-    if (!g_BodySync.saved) {
-        g_BodySync.gravityScaleRaw = ReadI32(p, kBodyGravityScaleOffset);
-        g_BodySync.saved = true;
-    }
-    const bool flyOn = g_Fly.enabled.load(std::memory_order_relaxed);
-    const bool lowGOn = g_LowGravity.enabled.load(std::memory_order_relaxed);
-    const bool slowOn = g_SlowFall.enabled.load(std::memory_order_relaxed);
-    if (flyOn || lowGOn) {
-        if (ReadI32(p, kBodyGravityScaleOffset) != 0)
-            WriteI32(p, kBodyGravityScaleOffset, 0);
-        g_BodySync.gravityDirty = true;
-    } else if (g_BodySync.gravityDirty) {
-        WriteI32(p, kBodyGravityScaleOffset, g_BodySync.gravityScaleRaw);
-        g_BodySync.gravityDirty = false;
-    }
-    if (flyOn) {
-        const double up = g_Fly.value.load(std::memory_order_relaxed);
-        WriteI64(p, kBodyVelocityYOffset, (long long)(up * (double)kRawOne));
-    } else if (slowOn) {
-        const long long vy = ReadI64(p, kBodyVelocityYOffset);
-        if (vy < -kSlowFallCapRaw)
-            WriteI64(p, kBodyVelocityYOffset, -kSlowFallCapRaw);
-    }
-}
+// Forward declarations for the drain used by several hooks.
+void DrainMetaActions();
 
-// MovementFilter gate: only the local player's body is touched. EntityRef is
-// 8 raw bytes at filter+0x0 (dump.cs:802698); PhysicsBody3D* at filter+0x10
-// (dump.cs:333321); FallGirl* at filter+0x20 (dump.cs:333323).
-void SyncLocalFallGirl(void* filter) {
-    if (!filter) return;
-    if (!g_LocalCaptured.load(std::memory_order_acquire)) {
-        TryCaptureLocal();
-        if (!g_LocalCaptured.load(std::memory_order_acquire)) return;
-    }
-    uint64_t entity = 0;
-    std::memcpy(&entity, filter, sizeof(uint64_t));
-    g_LastFilterEntity.store(entity, std::memory_order_relaxed);
-    if (entity != g_LocalEntity.load(std::memory_order_acquire)) {
-        g_SyncGateMisses.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    g_SyncGateHits.fetch_add(1, std::memory_order_relaxed);
-    void* fg = nullptr;
-    std::memcpy(&fg, static_cast<unsigned char*>(filter) + kFilterFallGirlOffset,
-                sizeof(void*));
-    void* body = nullptr;
-    std::memcpy(&body, static_cast<unsigned char*>(filter) + kFilterBodyOffset,
-                sizeof(void*));
-    if (fg) SyncFallGirlFields(fg);
-    SyncBodyFields(body);
-}
-
-// --- Runtime captures -------------------------------------------------------
-// GameManager._gameTargetManager (dump.cs:41643, instance offset 0x68) ->
-// GameTargetManager._localUsers (dump.cs:41810, offset 0x20, List<>).
-// List<T> layout: _items @0x10, _size @0x18; reference array data @+0x20.
-// LocalUserGameplay (dump.cs:203577, class): EntityRef @0x20, PlayerRef @0x30.
-// Refresh on every call: EntityRef/PlayerRef are assigned only when the round
-// entity spawns, so a latch taken in the lobby would be empty (raw 0) and the
-// movement gate would miss forever. Empty EntityRef (raw 0, dump.cs:802714
-// EntityRef.None) is never latched; previous valid values are kept.
-void TryCaptureLocal() {
-    void* gtm = g_GameTargetManager.load(std::memory_order_acquire);
-    if (!gtm) return;
-    void* list = nullptr;
-    std::memcpy(&list, static_cast<unsigned char*>(gtm) + 0x20, sizeof(void*));
-    if (!list) return;
-    int size = 0;
-    std::memcpy(&size, static_cast<unsigned char*>(list) + 0x18, sizeof(int));
-    if (size <= 0) return;
-    void* items = nullptr;
-    std::memcpy(&items, static_cast<unsigned char*>(list) + 0x10, sizeof(void*));
-    if (!items) return;
-    void* lug = nullptr;
-    std::memcpy(&lug, static_cast<unsigned char*>(items) + 0x20, sizeof(void*));
-    if (!lug) return;
-    uint64_t entity = 0;
-    uint32_t player = 0;
-    std::memcpy(&entity, static_cast<unsigned char*>(lug) + 0x20, sizeof(uint64_t));
-    std::memcpy(&player, static_cast<unsigned char*>(lug) + 0x30, sizeof(uint32_t));
-    if (entity == 0) return; // not spawned yet - retry next event/tick
-    const bool first = !g_LocalCaptured.load(std::memory_order_acquire);
-    const bool changed =
-        entity != g_LocalEntity.load(std::memory_order_acquire) ||
-        player != g_LocalPlayer.load(std::memory_order_acquire);
-    g_LocalEntity.store(entity, std::memory_order_release);
-    g_LocalPlayer.store(player, std::memory_order_release);
-    g_LocalCaptured.store(true, std::memory_order_release);
-    // Link the matching player-data snapshot if it arrived first.
-    if (first || changed) {
-        for (int i = 0; i < kPlayerSnapCap; ++i) {
-            if (g_PlayerSnaps[i].data.load(std::memory_order_acquire) &&
-                g_PlayerSnaps[i].player.load(std::memory_order_acquire) == player) {
-                g_LocalData.store(g_PlayerSnaps[i].data.load(std::memory_order_acquire),
-                                  std::memory_order_release);
-                break;
-            }
-        }
-    }
-}
-
-// Upsert a FallGirlPlayerData snapshot (Player @0x20, GameState @0x1C -
-// dump.cs:294477 / dump.cs:294469). Local data is linked as soon as the
-// player is known.
-void CapturePlayerData(void* data) {
-    if (!data) return;
-    uint32_t player = 0;
-    std::memcpy(&player, static_cast<unsigned char*>(data) + 0x20, sizeof(uint32_t));
-    for (int i = 0; i < kPlayerSnapCap; ++i) {
-        if (g_PlayerSnaps[i].data.load(std::memory_order_acquire) == data) {
-            g_PlayerSnaps[i].player.store(player, std::memory_order_release);
-            return;
-        }
-    }
-    const int at = g_SnapCursor.fetch_add(1, std::memory_order_acq_rel) % kPlayerSnapCap;
-    g_PlayerSnaps[at].data.store(data, std::memory_order_release);
-    g_PlayerSnaps[at].player.store(player, std::memory_order_release);
-    int count = 0;
-    for (int i = 0; i < kPlayerSnapCap; ++i)
-        if (g_PlayerSnaps[i].data.load(std::memory_order_acquire)) ++count;
-    g_SnapCount.store(count, std::memory_order_release);
-    if (g_LocalCaptured.load(std::memory_order_acquire) &&
-        player == g_LocalPlayer.load(std::memory_order_acquire))
-        g_LocalData.store(data, std::memory_order_release);
-}
-
-// Level intro (GameplayState = 3, dump.cs:276928): drop last round's
-// captures and pristine values so nothing stale is reused.
-void ResetRoundCaptures() {
-    for (int i = 0; i < kPlayerSnapCap; ++i) {
-        g_PlayerSnaps[i].data.store(nullptr, std::memory_order_release);
-        g_PlayerSnaps[i].player.store(0, std::memory_order_release);
-    }
-    g_SnapCursor.store(0, std::memory_order_release);
-    g_SnapCount.store(0, std::memory_order_release);
-    // EntityRef changes every round - drop the local latch so the next
-    // state event re-reads fresh LUG data (empty is never kept).
-    g_LocalCaptured.store(false, std::memory_order_release);
-    g_LocalEntity.store(0, std::memory_order_release);
-    g_LocalPlayer.store(0, std::memory_order_release);
-    g_LocalData.store(nullptr, std::memory_order_release);
-    g_Frame.store(nullptr, std::memory_order_release);
-    g_EliminateFired.store(-1, std::memory_order_release);
-    g_QualifyFired.store(0, std::memory_order_release);
-    g_FallGirlSync = FallGirlSyncState{}; // re-save pristine next round
-    g_BodySync = BodySyncState{};
-}
-
-// --- Detours ----------------------------------------------------------------
-// dump.cs:41670 GameManager.OnGameplayStateChanged (gap 156 -> hook).
-// Captures GameManager._gameTargetManager (dump.cs:41643, offset 0x68),
-// reads the new GameplayState from the event (dump.cs:306742, offset 0x40)
-// and drains the action queue on the game thread.
-void HookGameplayState(void* instance, void* eventObj, const void* method) {
-    using Original = void (*)(void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_StateProbe.original.load(std::memory_order_acquire));
-    if (original) original(instance, eventObj, method);
-    if (instance) {
-        void* gtm = nullptr;
-        std::memcpy(&gtm, static_cast<unsigned char*>(instance) + 0x68, sizeof(void*));
-        if (gtm) g_GameTargetManager.store(gtm, std::memory_order_release);
-    }
-    if (eventObj) {
-        unsigned char state = 0;
-        std::memcpy(&state, static_cast<unsigned char*>(eventObj) + 0x40,
-                    sizeof(unsigned char));
-        g_GameplayState.store(state, std::memory_order_release);
-        if (state == 3) ResetRoundCaptures(); // Level Intro -> fresh round
-    }
-    TryCaptureLocal(); // refresh AFTER reset so a new round latches fresh data
-    RunQueuedActions();
-}
-
-// dump.cs:333352 MovementSystem.Update (gap 752 -> hook). Syncs the local
-// FallGirl fields before and after the simulation step and drains the queue.
-void HookMovementUpdate(void* frame, void* filter, const void* method) {
-    using Original = void (*)(void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_MovementProbe.original.load(std::memory_order_acquire));
-    if (frame) g_Frame.store(frame, std::memory_order_release);
-    SyncLocalFallGirl(filter);
-    if (original) original(frame, filter, method);
-    SyncLocalFallGirl(filter); // re-assert after the sim wrote its fields
-    RunQueuedActions();
-}
-
-// dump.cs:294499 FallGirlPlayerData.SetGameState (gap 80 -> hook).
-void HookSetGameState(void* instance, int gameState, void* frame,
-                      const void* method) {
-    using Original = void (*)(void*, int, void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_SetStateProbe.original.load(std::memory_order_acquire));
-    if (frame) g_Frame.store(frame, std::memory_order_release);
-    if (original) original(instance, gameState, frame, method);
-    CapturePlayerData(instance);
-    RunQueuedActions();
-}
-
-// dump.cs:294502 FallGirlPlayerData.IsPlaying (gap 16 -> hook): cheap
-// per-player capture while systems poll player states.
-bool HookIsPlaying(void* instance, const void* method) {
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_IsPlayingProbe.original.load(std::memory_order_acquire));
-    const bool playing = original ? original(instance, method) : false;
-    CapturePlayerData(instance);
-    return playing;
-}
-
-// dump.cs:333403 MovementSystem.ShouldUseAiMovement (gap 24 -> hook): second
-// capture path for player-data snapshots during movement ticks.
-bool HookShouldUseAiMovement(void* data, const void* method) {
-    using Original = bool (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(
-        g_AiMoveProbe.original.load(std::memory_order_acquire));
-    const bool ai = original ? original(data, method) : false;
-    CapturePlayerData(data);
-    return ai;
-}
-
-// --- One-shot round actions -------------------------------------------------
-// Eliminate every captured opponent through the game's own
-// GameTargetManager.EliminatePlayer (dump.cs:41910). PlayerRef is a 4-byte
-// struct passed by value (dump.cs:808090 SIZE = 4).
-int EliminateOpponentsImpl() {
-    void* gtm = g_GameTargetManager.load(std::memory_order_acquire);
-    if (!gtm) return -1;
-    if (!g_LocalCaptured.load(std::memory_order_acquire)) return -1;
-    const uintptr_t target = getAbsoluteAddress("libil2cpp.so", 0x3133B34);
-    if (!IsExecutableTarget(target, 16)) return -1;
-    using Fn = void (*)(void*, int);
-    const auto eliminate = reinterpret_cast<Fn>(target);
-    const uint32_t local = g_LocalPlayer.load(std::memory_order_acquire);
-    int eliminated = 0;
-    for (int i = 0; i < kPlayerSnapCap; ++i) {
-        void* data = g_PlayerSnaps[i].data.load(std::memory_order_acquire);
-        if (!data) continue;
-        const uint32_t player = g_PlayerSnaps[i].player.load(std::memory_order_acquire);
-        if (player == local) continue;
-        eliminate(gtm, static_cast<int>(player));
-        ++eliminated;
-    }
-    return eliminated;
-}
-
-// Instant Qualify: set the local player's state to Winner through
-// FallGirlPlayerData.SetGameState (dump.cs:294499; PlayerGameState.Winner = 1
-// at dump.cs:277576). Best effort - the server may reconcile the result.
-bool InstantQualifyImpl() {
-    void* data = g_LocalData.load(std::memory_order_acquire);
-    void* frame = g_Frame.load(std::memory_order_acquire);
-    if (!data || !frame) return false;
-    const uintptr_t target = getAbsoluteAddress("libil2cpp.so", 0x4B6CAC8);
-    if (!IsExecutableTarget(target, 16)) return false;
-    using Fn = void (*)(void*, int, void*);
-    reinterpret_cast<Fn>(target)(data, 1 /*PlayerGameState.Winner*/, frame);
-    return true;
-}
-
-// Button handlers: queue only - game code runs in RunQueuedActions().
-void DoEliminateOpponents() {
-    g_EliminatePending.store(1, std::memory_order_release);
-}
-void DoInstantQualify() {
-    g_QualifyPending.store(1, std::memory_order_release);
-}
-
-// GAME THREAD ONLY (drained from the state/movement/data hooks). Re-checks
-// the license: a queued press must not survive a license change. The guard
-// makes InstantQualifyImpl's call into the hooked SetGameState re-entering
-// this drain a no-op instead of a loop.
-void RunQueuedActions() {
+// GAME THREAD ONLY (drained from AddPlayTime / IsCastable / FinishSetup).
+// Re-checks the license first: queued work must not survive a license change.
+void DrainMetaActions() {
     static thread_local bool draining = false;
     if (draining) return;
     draining = true;
@@ -738,19 +322,523 @@ void RunQueuedActions() {
         explicit DrainGuard(bool& f) : flag(f) {}
         ~DrainGuard() { flag = false; }
     } guard{draining};
-    const int eliminate = g_EliminatePending.exchange(0, std::memory_order_acq_rel);
-    const int qualify = g_QualifyPending.exchange(0, std::memory_order_acq_rel);
-    if (!eliminate && !qualify) return;
-    if (!g_LicenseValid) return; // silently drop everything
-    if (qualify) {
-        if (InstantQualifyImpl())
-            g_QualifyFired.store(1, std::memory_order_release);
-        else
-            g_QualifyFired.store(-2, std::memory_order_release);
+    if (!g_LicenseValid) return;
+    // Win Stage one-shot: dispatch the game's own Win() on the captured
+    // DungeonEffectGoNextStageSystem instance (dump_il2cpp.cs:154942).
+    if (g_InstantWin.enabled.load(std::memory_order_relaxed)) {
+        if (g_WinFired.load(std::memory_order_relaxed) == 0) {
+            void* sys = g_GoNextSystem.load(std::memory_order_acquire);
+            void* win = g_WinProbe.original.load(std::memory_order_acquire);
+            if (sys && win) {
+                reinterpret_cast<void (*)(void*, const void*)>(win)(sys, nullptr);
+                g_WinFired.store(1, std::memory_order_release);
+            } else {
+                g_WinFired.store(-1, std::memory_order_release);
+            }
+        }
+    } else if (g_WinFired.load(std::memory_order_relaxed) != 0) {
+        g_WinFired.store(0, std::memory_order_release);
     }
-    if (eliminate) {
-        const int n = EliminateOpponentsImpl();
-        g_EliminateFired.store(n >= 0 ? n : -2, std::memory_order_release);
+    void* mcd = g_MainData.load(std::memory_order_acquire);
+    if (!mcd) return;
+    unsigned char* p = static_cast<unsigned char*>(mcd);
+    // Max Level: write the account level float (client-only; server may
+    // reconcile on save sync).
+    if (g_MaxLevel.enabled.load(std::memory_order_relaxed)) {
+        WriteF32(p, kMcdLevel, g_MaxLevel.value.load(std::memory_order_relaxed));
+    }
+    // Playtime Lock: hold the play counter at the chosen value.
+    if (g_Playtime.enabled.load(std::memory_order_relaxed)) {
+        const int seconds = static_cast<int>(g_Playtime.value.load(std::memory_order_relaxed));
+        if (ReadI32(p, kMcdPlayTime) != seconds) WriteI32(p, kMcdPlayTime, seconds);
+    }
+    // Unlimited Keys: keep curKey at maxKey (KeyData dump_il2cpp.cs:150953).
+    if (g_UnlimKeys.enabled.load(std::memory_order_relaxed)) {
+        unsigned char* keys = reinterpret_cast<unsigned char*>(GetPtr<void>(p, kMcdKeyData));
+        if (keys) {
+            const int maxKey = ReadI32(keys, kKeyMax);
+            WriteF32(keys, kKeyCur, static_cast<float>(maxKey));
+        }
+    }
+    // All Elements: re-assert maxCount = 999 on every captured socket config.
+    if (g_AllElements.enabled.load(std::memory_order_relaxed)) {
+        void* p999 = MakeProtectedInt(kMaxSetLevelCount);
+        if (p999) {
+            const int n = g_SocketCount.load(std::memory_order_acquire);
+            for (int i = 0; i < n && i < kSocketCap; ++i) {
+                void* info = g_SocketInfos[i].load(std::memory_order_acquire);
+                if (info) WritePtr(static_cast<unsigned char*>(info), kSocketMaxCount, p999);
+            }
+        }
+    }
+}
+
+// --- Detours ---------------------------------------------------------------
+
+// dump_il2cpp.cs:93905 HealthComponent.ReceiveDamage (gap 248 -> hook).
+// God Mode drops damage whose caster is not the captured local hero entity
+// (DamageFromAttack.casterId 0x28, dump_il2cpp.cs:82208); damage the local
+// hero deals still applies so enemies stay killable.
+void HookReceiveDamage(void* self, void* d, const void* method) {
+    using Original = void (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_RecvDmgProbe.original.load(std::memory_order_acquire));
+    if (g_GodMode.enabled.load(std::memory_order_relaxed) && d) {
+        const int localId = g_LocalEntityId.load(std::memory_order_acquire);
+        if (localId != 0) {
+            const int casterId = ReadI32(static_cast<const unsigned char*>(d), kDmgCasterId);
+            if (casterId != localId) {
+                g_GodSkips.fetch_add(1, std::memory_order_relaxed);
+                return; // foreign/environmental damage dropped
+            }
+        }
+    }
+    if (original) original(self, d, method);
+}
+
+// dump_il2cpp.cs:93106 DamageFormula.Calculate (gap 3612 -> hook).
+// High Damage scales powerScale unless the target is the Hero (enemy hitting
+// the player keeps its vanilla damage); EntityRole.Hero = 2 at
+// dump_il2cpp.cs:266156.
+DmgResult HookCalculate(int skillCategory, int skillDamageType, float powerScale, float dmgFrameScale, void* casterStats, void* targetStats, float hitBoxModifierScale, int targetEntityRole, bool cannotCrit, bool isContributionFromModifier, int typeOfModifier, void* flagValues, bool ignorePowerScale, void* report, int dmgOverride, const void* method) {
+    using Original = DmgResult (*)(int, int, float, float, void*, void*, float, int, bool, bool, int, void*, bool, void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_CalcProbe.original.load(std::memory_order_acquire));
+    if (g_HighDmg.enabled.load(std::memory_order_relaxed) &&
+        targetEntityRole != kEntityRoleHero) {
+        powerScale *= g_HighDmg.value.load(std::memory_order_relaxed);
+    }
+    if (!original) return DmgResult{};
+    return original(skillCategory, skillDamageType, powerScale, dmgFrameScale,
+                    casterStats, targetStats, hitBoxModifierScale, targetEntityRole,
+                    cannotCrit, isContributionFromModifier, typeOfModifier,
+                    flagValues, ignorePowerScale, report, dmgOverride, method);
+}
+
+// dump_il2cpp.cs:383916 BattleUtils.FindTarget (gap 612 -> hook). Invisible
+// returns a null Entity (class, dump_il2cpp.cs:83433): AI/auto-targeting can
+// no longer acquire a target while the toggle is on; manual input skills do
+// not route through this helper.
+void* HookFindTarget(void* self, void* promiseWorld, void* viewRange, void* targetInfo, int specificGroupId, int specificSubId, int numOfTarget, int compareType, bool allowEnvironment, bool allowInvi, const void* method) {
+    using Original = void* (*)(void*, void*, void*, void*, int, int, int, int, bool, bool, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_FindProbe.original.load(std::memory_order_acquire));
+    if (g_Invisible.enabled.load(std::memory_order_relaxed)) return nullptr;
+    return original ? original(self, promiseWorld, viewRange, targetInfo,
+                               specificGroupId, specificSubId, numOfTarget,
+                               compareType, allowEnvironment, allowInvi, method)
+                    : nullptr;
+}
+
+// dump_il2cpp.cs:83093 SkillCastingRequirement.IsCastable (gap 128 -> hook).
+// No Cooldown: the skill gate always reports castable (cooldown resources and
+// conditions are bypassed while the toggle is on).
+bool HookIsCastable(void* self, const void* method) {
+    using Original = bool (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_CastableProbe.original.load(std::memory_order_acquire));
+    if (g_NoCooldown.enabled.load(std::memory_order_relaxed)) return true;
+    return original ? original(self, method) : false;
+}
+
+// Offensive StatsType family (RawAtk, CritDmgScale, SkillScale, Boss/Hero
+// DmgScale, elemental RawAtk, NormalAtkUpScale) - enum at dump_il2cpp.cs:164749.
+static bool IsOffensiveStatType(int type) {
+    switch (type) {
+        case 1: case 2: case 6: case 7: case 8:
+        case 16: case 19: case 22: case 25: case 34:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Shared scale for the Stats read paths (AtkSpeed toggle + Stat Scale toggle).
+static float ScaleStatsValue(void* self, float v) {
+    if (!self || v == 0.0f) return v;
+    const int type = ReadI32(static_cast<const unsigned char*>(self), kStatsType);
+    if (g_AtkSpeed.enabled.load(std::memory_order_relaxed) &&
+        type == kStatsTypeAtkSpeed) {
+        return v * g_AtkSpeed.value.load(std::memory_order_relaxed);
+    }
+    if (g_StatScale.enabled.load(std::memory_order_relaxed) &&
+        IsOffensiveStatType(type)) {
+        return v * g_StatScale.value.load(std::memory_order_relaxed);
+    }
+    return v;
+}
+
+// dump_il2cpp.cs:164595 Stats.get_BaseFloatValue (gap 28 -> hook).
+float HookBaseFloatValue(void* self, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_BaseFloatProbe.original.load(std::memory_order_acquire));
+    if (!original) return 0.0f;
+    return ScaleStatsValue(self, original(self, method));
+}
+
+// dump_il2cpp.cs:164646 Stats.BakeFloatValue (gap 32 -> hook): the baked
+// value stored back into the stat is scaled, so later get_BakedFloatValue
+// reads (field-backed) observe the scale. Toggle before entering battle for
+// full coverage; modifier changes re-bake mid-run.
+float HookBakeFloatValue(void* self, const void* method) {
+    using Original = float (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_BakeFloatProbe.original.load(std::memory_order_acquire));
+    if (!original) return 0.0f;
+    return ScaleStatsValue(self, original(self, method));
+}
+
+// dump_il2cpp.cs:154963 DungeonEffectGoNextStageSystem.Win (gap 124 -> hook).
+// Pass-through that publishes the trampoline for DrainMetaActions.
+void HookWin(void* self, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_WinProbe.original.load(std::memory_order_acquire));
+    if (original) original(self, method);
+}
+
+// dump_il2cpp.cs:154954 DungeonEffectGoNextStageSystem.FinishSetupDungeon
+// (gap 216 -> hook): captures the system instance Win() is dispatched on.
+void HookFinishSetup(void* self, void* dungeonLogic, const void* method) {
+    using Original = void (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_FinishSetupProbe.original.load(std::memory_order_acquire));
+    if (self) g_GoNextSystem.store(self, std::memory_order_release);
+    if (original) original(self, dungeonLogic, method);
+    DrainMetaActions();
+}
+
+// dump_il2cpp.cs:101436 MainCharacterData.AddPlayTime (gap 24 -> hook).
+// Captures the account object and drains the meta writes (level, playtime,
+// keys) on the game thread.
+void HookAddPlayTime(void* self, int second, const void* method) {
+    using Original = void (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_AddPTProbe.original.load(std::memory_order_acquire));
+    if (self) g_MainData.store(self, std::memory_order_release);
+    if (original) original(self, second, method);
+    DrainMetaActions();
+}
+
+// dump_il2cpp.cs:102557 UserData.AddPlayTime (gap 24 -> hook): captures the
+// profile object (AncientOpalData lives at 0x80, dump_il2cpp.cs:102468).
+void HookAddPlayTimeUser(void* self, int second, const void* method) {
+    using Original = void (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_AddPTUProbe.original.load(std::memory_order_acquire));
+    if (self) g_UserData.store(self, std::memory_order_release);
+    if (original) original(self, second, method);
+    DrainMetaActions();
+}
+
+// dump_il2cpp.cs:91553 NodeProgress.IsCompletedStar (gap 48 -> hook).
+bool HookIsCompletedStar(void* self, int index, const void* method) {
+    using Original = bool (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_StarsQProbe.original.load(std::memory_order_acquire));
+    if (g_Stars3.enabled.load(std::memory_order_relaxed)) return true;
+    return original ? original(self, index, method) : false;
+}
+
+// dump_il2cpp.cs:91556 NodeProgress.SetCompletedStar (gap 52 -> hook):
+// marking any star marks all three (the game writes its own array).
+void HookSetCompletedStar(void* self, int index, const void* method) {
+    using Original = void (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_StarsSetProbe.original.load(std::memory_order_acquire));
+    if (!original) return;
+    if (g_Stars3.enabled.load(std::memory_order_relaxed)) {
+        original(self, 0, method);
+        original(self, 1, method);
+        original(self, 2, method);
+        return;
+    }
+    original(self, index, method);
+}
+
+// dump_il2cpp.cs:102882 UserDataUtils.CheckMainCharacterDataAvailable
+// (gap 380 -> hook): every character reads as owned.
+bool HookCharAvailable(void* userData, void* character, const void* method) {
+    using Original = bool (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_CheckAvailProbe.original.load(std::memory_order_acquire));
+    if (g_AllChars.enabled.load(std::memory_order_relaxed)) return true;
+    return original ? original(userData, character, method) : false;
+}
+
+// dump_il2cpp.cs:99346 ValidateUserDataCmd.ValidateCostumeData (gap 1252 ->
+// hook): costume validation no longer rejects during account validation.
+void HookValidateCostume(void* self, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_ValidateCostumeProbe.original.load(std::memory_order_acquire));
+    if (g_AllCostumes.enabled.load(std::memory_order_relaxed)) return;
+    if (original) original(self, method);
+}
+
+// dump_il2cpp.cs:277876 FeatureUnlockedData.HasUnlocked (gap 88 -> hook).
+bool HookHasUnlocked(void* self, int featureName, const void* method) {
+    using Original = bool (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_HasUnlockedProbe.original.load(std::memory_order_acquire));
+    if (g_CoreMenu.enabled.load(std::memory_order_relaxed)) return true;
+    return original ? original(self, featureName, method) : false;
+}
+
+// dump_il2cpp.cs:277939 FeatureUtils.IsUnlockFeature (gap 276 -> hook).
+bool HookIsUnlockFeature(int featureName, void* mainCharacterData, void* configManager, const void* method) {
+    using Original = bool (*)(int, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_UnlockFeatProbe.original.load(std::memory_order_acquire));
+    if (g_CoreMenu.enabled.load(std::memory_order_relaxed)) return true;
+    return original ? original(featureName, mainCharacterData, configManager, method)
+                    : false;
+}
+
+// dump_il2cpp.cs:120034 SphereSocketTypeInfo.get_Type (gap 92 -> hook).
+// All Elements: latch the config instance and force maxCount = 999 so every
+// socket element type passes its count check.
+int HookSocketType(void* self, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_SocketTypeProbe.original.load(std::memory_order_acquire));
+    if (self && g_AllElements.enabled.load(std::memory_order_relaxed)) {
+        int n = g_SocketCount.load(std::memory_order_acquire);
+        bool seen = false;
+        for (int i = 0; i < n && i < kSocketCap; ++i) {
+            if (g_SocketInfos[i].load(std::memory_order_acquire) == self) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen && n < kSocketCap) {
+            if (g_SocketCount.compare_exchange_strong(n, n + 1)) {
+                g_SocketInfos[n].store(self, std::memory_order_release);
+            }
+        }
+        void* p999 = MakeProtectedInt(kMaxSetLevelCount);
+        if (p999) WritePtr(static_cast<unsigned char*>(self), kSocketMaxCount, p999);
+    }
+    return original ? original(self, method) : 0;
+}
+
+// dump_il2cpp.cs:218268 SphereCollectData.get_Rarity (gap 24 -> hook).
+// Orb Max: spheres read as Rarity.Ultimate (dump_il2cpp.cs:324617) - the dump
+// has no per-sphere level field, rarity is the sphere's power tier.
+int HookSphereRarity(void* self, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_SphereRarityProbe.original.load(std::memory_order_acquire));
+    if (g_OrbMax.enabled.load(std::memory_order_relaxed)) return kRarityUltimate;
+    return original ? original(self, method) : 0;
+}
+
+// Auto Ascended: ascend/evolve rarity caps forced to Ultimate. Each overload
+// keeps its own probe so the correct trampoline is restored (shared callback
+// would call the wrong original). Overload signatures (dump_il2cpp.cs:15883/
+// 15886/15889/15892, gaps 32/44/32/44): (Difficulty, ConfigManager, method)
+// or (MainCharacterData*, ConfigManager, method) - register-identical.
+static int RarityCapImpl(void* original, void* a, void* b, const void* method) {
+    using Original = int (*)(void*, void*, const void*);
+    if (g_AutoAscended.enabled.load(std::memory_order_relaxed)) return kRarityUltimate;
+    return original ? reinterpret_cast<Original>(original)(a, b, method) : 0;
+}
+int HookAscendCapDifficulty(void* a, void* b, const void* method) {
+    return RarityCapImpl(g_AscendCapDProbe.original.load(std::memory_order_acquire), a, b, method);
+}
+int HookAscendCapMainChar(void* a, void* b, const void* method) {
+    return RarityCapImpl(g_AscendCapMProbe.original.load(std::memory_order_acquire), a, b, method);
+}
+int HookEvolveCapDifficulty(void* a, void* b, const void* method) {
+    return RarityCapImpl(g_EvolveCapDProbe.original.load(std::memory_order_acquire), a, b, method);
+}
+int HookEvolveCapMainChar(void* a, void* b, const void* method) {
+    return RarityCapImpl(g_EvolveCapMProbe.original.load(std::memory_order_acquire), a, b, method);
+}
+
+// dump_il2cpp.cs:247697 UpgradeItemLogic.GetUpgradeCost (gap 172 -> hook).
+// Free Ancient/Spirit: upgrade cost reads as 0.
+int HookGetUpgradeCost(void* self, const void* method) {
+    using Original = int (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_UpCostProbe.original.load(std::memory_order_acquire));
+    if (g_FreeAncient.enabled.load(std::memory_order_relaxed)) return 0;
+    return original ? original(self, method) : 0;
+}
+
+// dump_il2cpp.cs:112717 EquipmentLevelUpPrice.GetPrice (gap 84 -> hook).
+// Free Set Upgrade: price reads as ProtectedDouble 0 (struct built via its
+// own ctor, dump_il2cpp.cs:102939).
+void* HookGetPrice(void* self, int resourcesType, const void* method) {
+    using Original = void* (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_GetPriceProbe.original.load(std::memory_order_acquire));
+    if (g_FreeSet.enabled.load(std::memory_order_relaxed)) {
+        void* zero = MakeProtectedDoubleZero();
+        if (zero) return zero;
+    }
+    return original ? original(self, resourcesType, method) : nullptr;
+}
+
+// dump_il2cpp.cs:102087 ResourceDataExtension.ConsumeValue (gap 648 -> hook).
+// Refund path: after the game consumes, Add() the same amount back
+// (ResourceData.Add dump_il2cpp.cs:102062, AddReason.Developer = 4 at
+// dump_il2cpp.cs:99855) for the gated resources - net cost 0.
+void HookConsumeValue(void* resourceData, int value, int consumeReason, void** encryptValue, const void* method) {
+    using Original = void (*)(void*, int, int, void**, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_ConsumeProbe.original.load(std::memory_order_acquire));
+    if (original) original(resourceData, value, consumeReason, encryptValue, method);
+    if (!g_LicenseValid || !resourceData || value <= 0) return;
+    bool gate = false;
+    if (g_UnlimTickets.enabled.load(std::memory_order_relaxed)) {
+        void* td = g_TicketData.load(std::memory_order_acquire);
+        if (td && td == resourceData) gate = true;
+    }
+    if (!gate && g_FreeOpals.enabled.load(std::memory_order_relaxed)) {
+        void* ud = g_UserData.load(std::memory_order_acquire);
+        if (ud) {
+            void* opal = GetPtr<void>(static_cast<const unsigned char*>(ud), kUdOpalData);
+            if (opal && opal == resourceData) gate = true;
+        }
+    }
+    if (!gate && (g_FreeAncient.enabled.load(std::memory_order_relaxed) ||
+                  g_FreeSet.enabled.load(std::memory_order_relaxed))) {
+        gate = true; // upgrade materials / gold refunded while a free toggle is on
+    }
+    if (!gate) return;
+    using AddFn = void (*)(void*, int, int);
+    const uintptr_t addr = getAbsoluteAddress("libil2cpp.so", 0x23A22A8);
+    if (addr && IsExecutableTarget(addr, 16))
+        reinterpret_cast<AddFn>(addr)(resourceData, value, kAddReasonDeveloper);
+}
+
+// dump_il2cpp.cs:272045 GachaEventDrawLogic.GetGachaEventData (gap 184 ->
+// hook): captures GachaEventData so ticketData (0x18, dump_il2cpp.cs:272268)
+// can be gated in ConsumeValue.
+void* HookGetGachaData(void* self, void* mainCharacterData, void* configManager, const void* method) {
+    using Original = void* (*)(void*, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_GachaDataProbe.original.load(std::memory_order_acquire));
+    void* data = original ? original(self, mainCharacterData, configManager, method)
+                          : nullptr;
+    if (data) {
+        void* tickets = GetPtr<void>(static_cast<const unsigned char*>(data), kTicketData);
+        if (tickets) g_TicketData.store(tickets, std::memory_order_release);
+    }
+    return data;
+}
+
+// dump_il2cpp.cs:272036 GachaEventDrawLogic.RandomPick (gap 816 -> hook).
+// Gacha Reward: force the chosen index; All Rarities: take the last pool
+// entry (config lists are ordered common -> rarest). List<T>._items/_size at
+// 0x10/0x18 (dump_il2cpp.cs:476360/476361); object-array elements sit at
+// +0x18 on modern il2cpp, +0x20 when a legacy null bounds pointer occupies
+// +0x18 - detected at runtime.
+void* HookRandomPick(void* total, const void* method) {
+    using Original = void* (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_RandomPickProbe.original.load(std::memory_order_acquire));
+    const bool idxMode = g_GachaPick.enabled.load(std::memory_order_relaxed);
+    const bool rarMode = g_AllRarities.enabled.load(std::memory_order_relaxed);
+    if ((!idxMode && !rarMode) || !total) return original ? original(total, method) : nullptr;
+    int size = 0;
+    std::memcpy(&size, static_cast<unsigned char*>(total) + kListSize, sizeof(int));
+    if (size <= 0) return original ? original(total, method) : nullptr;
+    void* items = GetPtr<void>(static_cast<unsigned char*>(total), kListItems);
+    if (!items) return original ? original(total, method) : nullptr;
+    int elemOff = 0x18;
+    void* first = nullptr;
+    std::memcpy(&first, static_cast<unsigned char*>(items) + 0x18, sizeof(void*));
+    if (first == nullptr) elemOff = 0x20; // legacy layout: null bounds slot
+    int idx = size - 1;
+    if (idxMode) {
+        int want = static_cast<int>(g_GachaPick.value.load(std::memory_order_relaxed) + 0.5f);
+        if (want < 0) want = 0;
+        if (want >= size) want = size - 1;
+        idx = want;
+    }
+    void* pick = nullptr;
+    std::memcpy(&pick, static_cast<unsigned char*>(items) + elemOff +
+                           static_cast<std::ptrdiff_t>(idx) * sizeof(void*),
+                sizeof(void*));
+    if (!pick) return original ? original(total, method) : nullptr;
+    return pick;
+}
+
+// dump_il2cpp.cs:324204 InstantLevelUpEquipmentView.LevelUpCount (gap 272 ->
+// hook): the instant level-up button applies up to 999 levels while Max Set
+// Level is on (combine with Free Set Upgrade for cost 0).
+int HookLevelUpCount(void* self, void* equipmentCollectData, void* mainCharacterData, const void* method) {
+    using Original = int (*)(void*, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_LevelUpCountProbe.original.load(std::memory_order_acquire));
+    if (g_MaxSetLevel.enabled.load(std::memory_order_relaxed)) return kMaxSetLevelCount;
+    return original ? original(self, equipmentCollectData, mainCharacterData, method) : 0;
+}
+
+// WorldRankUtils.GetEquipmentLevelCap overloads (dump_il2cpp.cs:15865/15868,
+// gaps 56/24): cap reads as ProtectedInt 999 while Max Set Level is on.
+// Per-overload wrappers again - each probe owns its own trampoline.
+static void* LevelCapImpl(void* original, void* a, void* b, const void* method) {
+    using Original = void* (*)(void*, void*, const void*);
+    if (g_MaxSetLevel.enabled.load(std::memory_order_relaxed)) {
+        void* s = MakeProtectedInt(kMaxSetLevelCount);
+        if (s) return s;
+    }
+    return original ? reinterpret_cast<Original>(original)(a, b, method) : nullptr;
+}
+void* HookLevelCapDifficulty(void* a, void* b, const void* method) {
+    return LevelCapImpl(g_CapDProbe.original.load(std::memory_order_acquire), a, b, method);
+}
+void* HookLevelCapMainChar(void* a, void* b, const void* method) {
+    return LevelCapImpl(g_CapMProbe.original.load(std::memory_order_acquire), a, b, method);
+}
+
+// dump_il2cpp.cs:373192 AncientWeaponUtils.GetSubStatScale (gap 192 -> hook).
+// SubStat Max: scale the rolled substat value.
+float HookSubStatScale(void* ancientWeaponCollectData, int statType, void* mainCharacterData, void* configManager, const void* method) {
+    using Original = float (*)(void*, int, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_SubStatProbe.original.load(std::memory_order_acquire));
+    if (!original) return 0.0f;
+    const float v = original(ancientWeaponCollectData, statType, mainCharacterData,
+                             configManager, method);
+    if (g_SubStatMax.enabled.load(std::memory_order_relaxed))
+        return v * g_SubStatMax.value.load(std::memory_order_relaxed);
+    return v;
+}
+
+// dump_il2cpp.cs:33542 OnBannedByBlacklistCmd.Execute (gap 1112 -> hook).
+// Unban Handling (client-only): the local client ignores the ban command and
+// never shows the ban popup; the server-side ban itself is unchanged.
+void HookBannedExecute(void* self, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_BannedProbe.original.load(std::memory_order_acquire));
+    if (g_Unbanned.enabled.load(std::memory_order_relaxed)) return;
+    if (original) original(self, method);
+}
+
+// dump_il2cpp.cs:86418 DungeonFactory.<.ctor>b__2 spawn handler (gap 196 ->
+// hook): a spawn whose args carry HeroConfig.BasicStats (0x28,
+// dump_il2cpp.cs:266170) is the hero - in the solo dungeon that entity id
+// (dump_il2cpp.cs:83436) is the local player, gating God Mode.
+void HookSpawnHandler(void* sender, void* args, const void* method) {
+    using Original = void (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(
+        g_SpawnProbe.original.load(std::memory_order_acquire));
+    if (original) original(sender, args, method);
+    if (!args) return;
+    void* entity = GetPtr<void>(static_cast<unsigned char*>(args), kSpawnEntity);
+    void* basic = GetPtr<void>(static_cast<unsigned char*>(args), kSpawnBasicStats);
+    if (entity && basic) {
+        const int id = ReadI32(static_cast<unsigned char*>(entity), kEntityId);
+        if (id != 0) {
+            g_LocalEntityId.store(id, std::memory_order_release);
+            g_HasLocalId.store(true, std::memory_order_release);
+        }
     }
 }
 
@@ -758,19 +846,38 @@ void RunQueuedActions() {
 // called after the first pass and again after every retry round so a hook
 // that only succeeded on a later attempt un-greys its whole group.
 void FinalizeAvailability() {
-    // Field-sync toggles need the movement tick plus the state capture chain
-    // (the local player gate lives there). Raw `installed` results only -
-    // retries below re-chain this after a transient boot failure.
-    const bool stateChain = g_StateProbe.installed;
-    g_MoveSpeed.available = stateChain && g_MovementProbe.installed;
-    g_NoStun.available = g_MoveSpeed.available;
-    g_Godmode.available = g_MoveSpeed.available;
-    g_JumpHeight.available = g_MoveSpeed.available;
-    g_InfinityJump.available = g_MoveSpeed.available;
-    g_LowGravity.available = g_MoveSpeed.available;
-    g_Fly.available = g_MoveSpeed.available;
-    g_DashBoost.available = g_MoveSpeed.available;
-    g_SlowFall.available = g_MoveSpeed.available;
+    const bool recvChain = g_RecvDmgProbe.installed && g_SpawnProbe.installed;
+    g_GodMode.available = recvChain;
+    g_HighDmg.available = g_CalcProbe.installed;
+    g_Invisible.available = g_FindProbe.installed;
+    g_NoCooldown.available = g_CastableProbe.installed;
+    const bool statsChain = g_BaseFloatProbe.installed && g_BakeFloatProbe.installed;
+    g_AtkSpeed.available = statsChain;
+    g_StatScale.available = statsChain;
+    g_InstantWin.available = g_WinProbe.installed && g_FinishSetupProbe.installed;
+    const bool mcdChain = g_AddPTProbe.installed;
+    g_MaxLevel.available = mcdChain;
+    g_Playtime.available = mcdChain;
+    g_UnlimKeys.available = mcdChain;
+    g_Stars3.available = g_StarsQProbe.installed && g_StarsSetProbe.installed;
+    g_AllChars.available = g_CheckAvailProbe.installed;
+    g_AllCostumes.available = g_ValidateCostumeProbe.installed;
+    g_CoreMenu.available = g_HasUnlockedProbe.installed && g_UnlockFeatProbe.installed;
+    g_AllElements.available = g_SocketTypeProbe.installed;
+    g_OrbMax.available = g_SphereRarityProbe.installed;
+    g_AutoAscended.available = g_AscendCapDProbe.installed && g_AscendCapMProbe.installed &&
+                               g_EvolveCapDProbe.installed && g_EvolveCapMProbe.installed;
+    g_Unbanned.available = g_BannedProbe.installed;
+    const bool consumeChain = g_ConsumeProbe.installed;
+    g_FreeAncient.available = g_UpCostProbe.installed && consumeChain;
+    g_FreeSet.available = g_GetPriceProbe.installed && consumeChain;
+    g_UnlimTickets.available = consumeChain && g_GachaDataProbe.installed;
+    g_FreeOpals.available = consumeChain && g_AddPTUProbe.installed;
+    g_GachaPick.available = g_RandomPickProbe.installed;
+    g_AllRarities.available = g_RandomPickProbe.installed;
+    g_SubStatMax.available = g_SubStatProbe.installed;
+    g_MaxSetLevel.available = g_LevelUpCountProbe.installed && g_CapDProbe.installed &&
+                              g_CapMProbe.installed;
 }
 
 // A full-width, touch-sized control. The native ImGui item owns interaction;
@@ -861,24 +968,26 @@ double GetMonotonicTimeSeconds() {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
+// Every feature toggle the license gate owns - losing the license must leave
+// no cheat behind (values are also re-pinned by the test suite).
+ValueHook<bool>* const kBoolFeatures[] = {
+    &g_GodMode, &g_Invisible, &g_NoCooldown, &g_InstantWin,
+    &g_Stars3, &g_AllChars, &g_AllCostumes, &g_CoreMenu,
+    &g_AllElements, &g_OrbMax, &g_AutoAscended, &g_Unbanned,
+    &g_FreeAncient, &g_FreeSet, &g_UnlimTickets, &g_UnlimKeys,
+    &g_FreeOpals, &g_AllRarities,
+};
+ValueHook<float>* const kFloatFeatures[] = {
+    &g_HighDmg, &g_AtkSpeed, &g_MaxLevel, &g_Playtime,
+    &g_MaxSetLevel, &g_GachaPick, &g_StatScale, &g_SubStatMax,
+};
+
 // Called under g_ContextMutex whenever authorization is lost. Resets every
-// feature flag and restores every patch - no cheat may survive a lost license.
+// feature flag - no cheat may survive a lost license.
 void DisableLicensedFeatures() {
-    // Player / Round features.
-    g_MoveSpeed.enabled = false;
-    g_NoStun.enabled = false;
-    g_Godmode.enabled = false;
-    g_JumpHeight.enabled = false;
-    g_InfinityJump.enabled = false;
-    g_LowGravity.enabled = false;
-    g_Fly.enabled = false;
-    g_DashBoost.enabled = false;
-    g_SlowFall.enabled = false;
-    // Round action queue: a queued press must not survive a license change.
-    g_EliminatePending.store(0, std::memory_order_release);
-    g_QualifyPending.store(0, std::memory_order_release);
-    g_EliminateFired.store(-1, std::memory_order_release);
-    g_QualifyFired.store(0, std::memory_order_release);
+    for (ValueHook<bool>* f : kBoolFeatures) f->enabled.store(false, std::memory_order_relaxed);
+    for (ValueHook<float>* f : kFloatFeatures) f->enabled.store(false, std::memory_order_relaxed);
+    g_WinFired.store(0, std::memory_order_release);
 }
 
 // Compact, draggable launcher. The split-V emblem is drawn as vectors so it
@@ -893,7 +1002,7 @@ void RenderMenuBubble() {
     g_BubblePos.y = ImClamp(g_BubblePos.y, 0.0f, ImMax(0.0f, screenH - size));
 
     ImGui::SetNextWindowPos(g_BubblePos, ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(size, size), ImGuiCond_Always);
+    ImGui::SetWindowSize(ImVec2(size, size), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
@@ -927,7 +1036,7 @@ void RenderMenuBubble() {
                         ImVec2(c.x - size * 0.04f, c.y + size * 0.24f), mark);
     draw->AddQuadFilled(ImVec2(c.x + size * 0.15f, c.y - size * 0.20f),
                         ImVec2(c.x + size * 0.26f, c.y - size * 0.20f),
-                        ImVec2(c.x + size * 0.025f, c.y + size * 0.24f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.16f),
                         ImVec2(c.x - size * 0.025f, c.y + size * 0.13f), edge);
     ImGui::End();
     ImGui::PopStyleVar(3);
@@ -950,7 +1059,7 @@ void RenderUI() {
         defaultPos.y = 24.0f;
     }
     ImGui::SetNextWindowPos(defaultPos, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(
+    ImGui::SetWindowSize(
             ImVec2(ImMin(380.0f * g_Scale, maxWinW), ImMin(420.0f * g_Scale, maxWinH)),
             ImGuiCond_FirstUseEver);
 
@@ -1016,9 +1125,10 @@ void RenderUI() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    static const char* const pages[] = {"Player", "Round", "Match", "Economy", "Misc"};
-    static const char* const details[] = {"Gerakan dan pertahanan", "Aksi ronde",
-                                         "Status permainan", "Informasi server", "Lainnya"};
+    static const char* const pages[] = {"Combat", "Adventure", "Economy", "Status", "Hack Tool"};
+    static const char* const details[] = {"Tempur dan pertahanan", "Progres akun dan dunia",
+                                         "Item, gacha dan upgrade", "Status hook dan capture",
+                                         "Alat pengembang"};
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const bool compact = availableWidth < 265.0f * g_Scale;
     const float railWidth = 87.0f * g_Scale;
@@ -1038,117 +1148,113 @@ void RenderUI() {
         ImGui::EndChild();
         ImGui::SameLine();
     }
-    ImGui::PushID(g_SelectedPage); // Keep scroll positions separate for each page.
+    ImGui::PushID(g_SelectedPage); // Keep scroll positions separate per page.
     ImGui::BeginChild("##page", ImVec2(0, 0));
     ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
     ImGui::TextDisabled("%s", details[g_SelectedPage]);
     ImGui::Spacing();
-    // Player page: local movement and survivability field sync.
+    // Combat page: battle-simulation hooks (client-side, effective locally).
     if (g_SelectedPage == 0) {
-        FloatHookControl("Move Speed", "##movespeed", g_MoveSpeed, 1.0f, 3.0f);
-        FloatHookControl("Jump Height", "##jumpheight", g_JumpHeight, 1.0f, 5.0f);
-        BoolHookControl("Infinity Jump", g_InfinityJump);
-        BoolHookControl("Low Gravity", g_LowGravity);
-        FloatHookControl("Fly", "##fly", g_Fly, 1.0f, 5.0f);
-        FloatHookControl("Dash Boost", "##dashboost", g_DashBoost, 1.0f, 3.0f);
-        BoolHookControl("Slow Fall", g_SlowFall);
-        BoolHookControl("No Stun", g_NoStun);
-        BoolHookControl("Godmode", g_Godmode);
-        if (!g_LocalCaptured.load(std::memory_order_relaxed))
-            ImGui::TextDisabled("Local player not ready - switch screens once");
+        BoolHookControl("God Mode", g_GodMode);
+        FloatHookControl("High Damage", "##highdmg", g_HighDmg, 1.0f, 10.0f);
+        BoolHookControl("Invisible", g_Invisible);
+        BoolHookControl("No Cooldown", g_NoCooldown);
+        FloatHookControl("Attack Speed", "##atkspeed", g_AtkSpeed, 1.0f, 10.0f);
+        BoolHookControl("Win Stage", g_InstantWin);
+        const int winState = g_WinFired.load(std::memory_order_relaxed);
+        if (winState == 1) ImGui::TextDisabled("Stage win dispatched");
+        else if (winState == -1) ImGui::TextDisabled("Enter a stage first");
+        if (g_GodMode.enabled.load(std::memory_order_relaxed) &&
+            !g_HasLocalId.load(std::memory_order_relaxed))
+            ImGui::TextDisabled("Local hero not captured yet - enter a stage once");
+        if (g_GodMode.enabled.load(std::memory_order_relaxed))
+            ImGui::TextDisabled("Damage dropped: %d", g_GodSkips.load(std::memory_order_relaxed));
     }
-    // Round page: one-shot actions queued here, drained on the game thread.
+    // Adventure page: account/meta writes (client-only; server may reconcile).
     if (g_SelectedPage == 1) {
-        const bool gtmReady =
-            g_GameTargetManager.load(std::memory_order_relaxed) != nullptr &&
-            g_SnapCount.load(std::memory_order_relaxed) > 0;
-        const bool qualifyReady =
-            g_LocalData.load(std::memory_order_relaxed) != nullptr &&
-            g_Frame.load(std::memory_order_relaxed) != nullptr;
-        ImGui::BeginDisabled(!gtmReady);
-        if (ImGui::Button("Eliminate Opponents")) DoEliminateOpponents();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!qualifyReady);
-        if (ImGui::Button("Instant Qualify")) DoInstantQualify();
-        ImGui::EndDisabled();
-        // Live status: presses queue, the game thread drains (see
-        // RunQueuedActions), so results appear one tick after the press.
-        std::string roundStatus;
-        const int elimState = g_EliminateFired.load(std::memory_order_relaxed);
-        if (g_EliminatePending.load(std::memory_order_relaxed))
-            roundStatus = "Eliminate queued...";
-        else if (elimState == -2)
-            roundStatus = "Eliminate not ready";
-        else if (elimState >= 0)
-            roundStatus = "Opponents eliminated: " + std::to_string(elimState);
-        const int qualState = g_QualifyFired.load(std::memory_order_relaxed);
-        if (g_QualifyPending.load(std::memory_order_relaxed))
-            roundStatus = roundStatus.empty() ? "Qualify queued..."
-                                              : roundStatus + ", qualify queued...";
-        else if (qualState == 1)
-            roundStatus = roundStatus.empty() ? "Qualify applied"
-                                              : roundStatus + ", qualify applied";
-        else if (qualState == -2)
-            roundStatus = roundStatus.empty() ? "Qualify not ready"
-                                              : roundStatus + ", qualify not ready";
-        if (roundStatus.empty() && !gtmReady)
-            roundStatus = "No players captured - enter a round first";
-        if (!roundStatus.empty())
-            ImGui::TextDisabled("%s", roundStatus.c_str());
+        FloatHookControl("Max Level", "##maxlevel", g_MaxLevel, 1.0f, 100.0f);
+        FloatHookControl("Playtime Lock", "##playtime", g_Playtime, 0.0f, 2000000.0f);
+        FloatHookControl("Max Set Level", "##maxsetlevel", g_MaxSetLevel, 1.0f, 999.0f);
+        BoolHookControl("Unlock All Stars", g_Stars3);
+        BoolHookControl("Unlock Characters", g_AllChars);
+        BoolHookControl("Unlock Costumes", g_AllCostumes);
+        BoolHookControl("Core Menu", g_CoreMenu);
+        BoolHookControl("All Elements", g_AllElements);
+        BoolHookControl("Orb Max Rarity", g_OrbMax);
+        BoolHookControl("Auto Ascended", g_AutoAscended);
+        BoolHookControl("Unban Handling", g_Unbanned);
+        if (!g_MainData.load(std::memory_order_relaxed))
+            ImGui::TextDisabled("Account not captured - open the lobby once");
     }
-    // Match page: live state and capture readouts for troubleshooting.
+    // Economy page: currency refunds, gacha picks and value scales.
     if (g_SelectedPage == 2) {
-        ImGui::TextDisabled("State");
-        static const char* const stateNames[] = {
-            "Unknown", "Warm Up", "Matchmaking", "Level Intro",
-            "Countdown", "Round Live", "Round Ended"};
-        const unsigned char st = g_GameplayState.load(std::memory_order_relaxed);
-        ImGui::Text("%s", st < 7 ? stateNames[st] : "Unknown");
-        ImGui::Spacing();
-        ImGui::TextDisabled("Captures");
-        ImGui::Text("Local player: %s",
-                    g_LocalCaptured.load(std::memory_order_relaxed) ? "ready"
-                                                                    : "not ready");
-        ImGui::Text("Round manager: %s",
-                    g_GameTargetManager.load(std::memory_order_relaxed) ? "ready"
-                                                                        : "not ready");
-        ImGui::Text("Players captured: %d",
-                    g_SnapCount.load(std::memory_order_relaxed));
-        if (!g_LocalCaptured.load(std::memory_order_relaxed))
-            ImGui::TextDisabled("Switch screens once so the game hooks can attach");
-        ImGui::Spacing();
-        ImGui::TextDisabled("Diagnostics");
-        const int installedCount =
-            (g_StateProbe.installed ? 1 : 0) + (g_MovementProbe.installed ? 1 : 0) +
-            (g_SetStateProbe.installed ? 1 : 0) + (g_IsPlayingProbe.installed ? 1 : 0) +
-            (g_AiMoveProbe.installed ? 1 : 0);
-        ImGui::Text("Hooks installed: %d/5", installedCount);
-        ImGui::Text("Sync gate: %d hit / %d miss",
-                    g_SyncGateHits.load(std::memory_order_relaxed),
-                    g_SyncGateMisses.load(std::memory_order_relaxed));
-        ImGui::Text("Local entity: 0x%016llX",
-                    (unsigned long long)g_LocalEntity.load(std::memory_order_relaxed));
-        ImGui::Text("Filter entity: 0x%016llX",
-                    (unsigned long long)g_LastFilterEntity.load(std::memory_order_relaxed));
-        ImGui::Text("Local player: %u",
-                    g_LocalPlayer.load(std::memory_order_relaxed));
-        ImGui::Text("Frame: %s",
-                    g_Frame.load(std::memory_order_relaxed) ? "seen" : "none");
+        BoolHookControl("Free Ancient Spirit", g_FreeAncient);
+        BoolHookControl("Free Set Upgrade", g_FreeSet);
+        BoolHookControl("Unlimited Tickets", g_UnlimTickets);
+        BoolHookControl("Unlimited Keys", g_UnlimKeys);
+        BoolHookControl("Free Opal Shop", g_FreeOpals);
+        FloatHookControl("Gacha Reward #", "##gachapick", g_GachaPick, 0.0f, 24.0f);
+        BoolHookControl("All Rarities", g_AllRarities);
+        FloatHookControl("Stat Scale", "##statscale", g_StatScale, 1.0f, 10.0f);
+        FloatHookControl("SubStat Max", "##substatmax", g_SubStatMax, 1.0f, 10.0f);
+        ImGui::TextDisabled("Gacha picks and refunds are client-only");
     }
-    // Economy page: server-validated commerce - nothing to change locally.
+    // Status page: capture/hook diagnostics (the only channel without logcat).
     if (g_SelectedPage == 3) {
-        ImGui::TextWrapped(
-            "Currency, gems and shop purchases are validated by the server. "
-            "There is nothing safe to change locally.");
-        ImGui::TextDisabled("Client-only: local wallet edits are not offered.");
+        ImGui::TextDisabled("Captures");
+        ImGui::Text("Account: %s", g_MainData.load(std::memory_order_relaxed) ? "ready" : "not ready");
+        ImGui::Text("Profile: %s", g_UserData.load(std::memory_order_relaxed) ? "ready" : "not ready");
+        ImGui::Text("Tickets: %s", g_TicketData.load(std::memory_order_relaxed) ? "ready" : "not ready");
+        ImGui::Text("Local hero id: %s",
+                    g_HasLocalId.load(std::memory_order_relaxed)
+                        ? std::to_string(g_LocalEntityId.load(std::memory_order_relaxed)).c_str()
+                        : "not captured");
+        ImGui::Text("Stage system: %s",
+                    g_GoNextSystem.load(std::memory_order_relaxed) ? "ready" : "not ready");
+        ImGui::Text("Socket configs latched: %d", g_SocketCount.load(std::memory_order_relaxed));
+        ImGui::Spacing();
+        ImGui::TextDisabled("Hooks");
+        const int installedCount =
+            (g_RecvDmgProbe.installed ? 1 : 0) + (g_CalcProbe.installed ? 1 : 0) +
+            (g_FindProbe.installed ? 1 : 0) + (g_CastableProbe.installed ? 1 : 0) +
+            (g_BaseFloatProbe.installed ? 1 : 0) + (g_BakeFloatProbe.installed ? 1 : 0) +
+            (g_WinProbe.installed ? 1 : 0) + (g_AddPTProbe.installed ? 1 : 0) +
+            (g_AddPTUProbe.installed ? 1 : 0) + (g_StarsQProbe.installed ? 1 : 0) +
+            (g_StarsSetProbe.installed ? 1 : 0) + (g_CheckAvailProbe.installed ? 1 : 0) +
+            (g_ValidateCostumeProbe.installed ? 1 : 0) + (g_HasUnlockedProbe.installed ? 1 : 0) +
+            (g_UnlockFeatProbe.installed ? 1 : 0) + (g_SocketTypeProbe.installed ? 1 : 0) +
+            (g_SphereRarityProbe.installed ? 1 : 0) + (g_AscendCapDProbe.installed ? 1 : 0) +
+            (g_AscendCapMProbe.installed ? 1 : 0) + (g_EvolveCapDProbe.installed ? 1 : 0) +
+            (g_EvolveCapMProbe.installed ? 1 : 0) + (g_UpCostProbe.installed ? 1 : 0) +
+            (g_GetPriceProbe.installed ? 1 : 0) + (g_ConsumeProbe.installed ? 1 : 0) +
+            (g_GachaDataProbe.installed ? 1 : 0) + (g_RandomPickProbe.installed ? 1 : 0) +
+            (g_LevelUpCountProbe.installed ? 1 : 0) + (g_CapDProbe.installed ? 1 : 0) +
+            (g_CapMProbe.installed ? 1 : 0) + (g_SubStatProbe.installed ? 1 : 0) +
+            (g_BannedProbe.installed ? 1 : 0) + (g_FinishSetupProbe.installed ? 1 : 0) +
+            (g_SpawnProbe.installed ? 1 : 0);
+        ImGui::Text("Hooks installed: %d/33", installedCount);
+        if (installedCount < 33 && !g_InstallRetries.empty())
+            ImGui::TextDisabled("Retrying failed installs...");
+        ImGui::Spacing();
+        ImGui::TextDisabled("God mode drops: %d", g_GodSkips.load(std::memory_order_relaxed));
     }
-    // Misc page: about and license notes (expiry is shown at the top).
+    // Hack Tool page (#27): master switch for every feature plus about notes.
     if (g_SelectedPage == 4) {
+        ImGui::TextDisabled("Master");
+        if (ImGui::Button("Enable All", ImVec2(-1.0f, 32.0f * g_Scale))) {
+            for (ValueHook<bool>* f : kBoolFeatures) f->enabled.store(true, std::memory_order_relaxed);
+            for (ValueHook<float>* f : kFloatFeatures) f->enabled.store(true, std::memory_order_relaxed);
+        }
+        if (ImGui::Button("Disable All", ImVec2(-1.0f, 32.0f * g_Scale))) {
+            for (ValueHook<bool>* f : kBoolFeatures) f->enabled.store(false, std::memory_order_relaxed);
+            for (ValueHook<float>* f : kFloatFeatures) f->enabled.store(false, std::memory_order_relaxed);
+            g_WinFired.store(0, std::memory_order_release);
+        }
+        ImGui::Spacing();
         ImGui::TextDisabled("About");
         ImGui::TextWrapped(
-            "Void Mod overlay. Every feature toggle and queued action resets "
-            "when the license is lost.");
+            "Void Mod overlay for Shadow Hunter. Every feature toggle resets "
+            "when the license is lost. Server-validated values are client-only.");
     }
     ImGui::EndChild();
     ImGui::PopID();
@@ -1263,7 +1369,7 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
         style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.25f, 0.30f, 0.29f, 1.0f);
         style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
         style.Colors[ImGuiCol_FrameBg] = ImVec4(0.25f, 0.28f, 0.29f, 1.0f);
-        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.31f, 0.35f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.31f, 0.35f, 0.36f, 1.0f);
         style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.34f, 0.40f, 0.38f, 1.0f);
         style.Colors[ImGuiCol_Button] = ImVec4(0.31f, 0.37f, 0.35f, 1.0f);
         style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.39f, 0.47f, 0.44f, 1.0f);
@@ -1272,7 +1378,7 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
         style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.68f, 0.87f, 0.74f, 1.0f);
         style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.18f, 0.20f, 0.21f, 0.0f);
         style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.40f, 0.45f, 0.44f, 1.0f);
-        style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.52f, 0.59f, 0.56f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.52f, 0.59f, 0.57f, 1.0f);
         style.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.60f, 0.71f, 0.65f, 1.0f);
         style.Colors[ImGuiCol_Separator] = ImVec4(0.36f, 0.40f, 0.39f, 0.75f);
         style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.34f, 0.56f, 0.47f, 0.70f);
@@ -1337,7 +1443,7 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeRender(JNIEnv* env, jclass clazz, j
     io.DisplaySize = ImVec2((float)g_Width, (float)g_Height);
 
     const double now = GetMonotonicTimeSeconds();
-    io.DeltaTime = (g_Time > 0.0) ? (float)(now - g_Time) : (1.0f / 60.0f);
+    io.DeltaTime = (g_Time > 0) ? (float)(now - g_Time) : (1.0f / 60.0f);
     if (io.DeltaTime <= 0.0f) {
         io.DeltaTime = 1.0f / 60.0f;
     }
@@ -1467,21 +1573,18 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeGetInputText(JNIEnv* env, jclass cl
 
 JNIEXPORT jint JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeGetInputCursor(JNIEnv* env, jclass clazz) {
-    (void)env;
     (void)clazz;
     return (jint)input_bridge::GetInputCursor();
 }
 
 JNIEXPORT jint JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeGetInputFlags(JNIEnv* env, jclass clazz) {
-    (void)env;
     (void)clazz;
     return (jint)input_bridge::GetInputFlags();
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeGetAckInputSeq(JNIEnv* env, jclass clazz) {
-    (void)env;
     (void)clazz;
     return (jlong)input_bridge::GetAckInputSeq();
 }
@@ -1495,7 +1598,7 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeQueueTextEdit(
     if (insertText != nullptr) {
         const char* utf = env->GetStringUTFChars(insertText, nullptr);
         if (utf != nullptr) {
-            inserted = utf;
+            inserted.assign(utf, (size_t)env->GetStringLength(insertText));
             env->ReleaseStringUTFChars(insertText, utf);
         }
     }
@@ -1506,21 +1609,18 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeQueueTextEdit(
 JNIEXPORT void JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeSetInputSelection(
         JNIEnv* env, jclass clazz, jint selStart, jint selEnd) {
-    (void)env;
     (void)clazz;
     input_bridge::SetInputSelection((int)selStart, (int)selEnd);
 }
 
 JNIEXPORT void JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeCommitInputText(JNIEnv* env, jclass clazz) {
-    (void)env;
     (void)clazz;
     input_bridge::CommitInputText();
 }
 
 JNIEXPORT void JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeCancelInputText(JNIEnv* env, jclass clazz) {
-    (void)env;
     (void)clazz;
     input_bridge::CancelInputText();
 }
@@ -1540,34 +1640,85 @@ void* hack_thread(void*) {
         return nullptr;
     }
     // isLibraryLoaded only proves one executable mapping exists; the linker
-    // maps segments progressively and /proc/self/maps can be unreadable for
-    // a moment under boot pressure. Wait until the highest hooked RVA sits in
+    // maps segments progressively and /proc/self/maps can be unreadable for a
+    // moment under boot pressure. Wait until the highest hooked RVA sits in
     // a readable executable region so the first pass does not skip targets.
     for (int i = 0; i < 30 && !g_StopHackThread.load(); ++i) {
-        uintptr_t top = getAbsoluteAddress("libil2cpp.so", 0x4B6CB18);
+        uintptr_t top = getAbsoluteAddress("libil2cpp.so", 0x29CE084);
         if (top != 0 && IsExecutableTarget(top, 20)) break;
         sleep(1);
     }
-    // RVAs correspond to dump.cs; they are not portable across game builds.
-    // Every line comment below is the verified dump.cs line for that RVA.
+    // RVAs correspond to dump_il2cpp.cs; they are not portable across game builds.
+    // Every line comment below is the verified dump_il2cpp.cs line for that RVA.
     pthread_mutex_lock(&g_ContextMutex);
     if (!g_StopHackThread.load()) {
-        // Stumble Guys hooks; every line cites the verified dump.cs line.
-        // dump.cs:41670 GameManager.OnGameplayStateChanged (gap 156 -> hook)
-        InstallValueHook(g_StateProbe, 0x3130898,
-                         reinterpret_cast<void*>(HookGameplayState));
-        // dump.cs:333352 MovementSystem.Update (gap 752 -> hook)
-        InstallValueHook(g_MovementProbe, 0x4A49270,
-                         reinterpret_cast<void*>(HookMovementUpdate));
-        // dump.cs:294499 FallGirlPlayerData.SetGameState (gap 80 -> hook)
-        InstallValueHook(g_SetStateProbe, 0x4B6CAC8,
-                         reinterpret_cast<void*>(HookSetGameState));
-        // dump.cs:294502 FallGirlPlayerData.IsPlaying (gap 16 -> hook)
-        InstallValueHook(g_IsPlayingProbe, 0x4B6CB18,
-                         reinterpret_cast<void*>(HookIsPlaying));
-        // dump.cs:333403 MovementSystem.ShouldUseAiMovement (gap 24 -> hook)
-        InstallValueHook(g_AiMoveProbe, 0x4A4BB70,
-                         reinterpret_cast<void*>(HookShouldUseAiMovement));
+        // Shadow Hunter hooks; every line cites the verified dump_il2cpp.cs line.
+        // dump_il2cpp.cs:93905 HealthComponent.ReceiveDamage (gap 248 -> hook)
+        InstallValueHook(g_RecvDmgProbe, 0x2353888, reinterpret_cast<void*>(HookReceiveDamage));
+        // dump_il2cpp.cs:93106 DamageFormula.Calculate (gap 3612 -> hook)
+        InstallValueHook(g_CalcProbe, 0x2342D2C, reinterpret_cast<void*>(HookCalculate));
+        // dump_il2cpp.cs:383916 BattleUtils.FindTarget (gap 612 -> hook)
+        InstallValueHook(g_FindProbe, 0x20B31B8, reinterpret_cast<void*>(HookFindTarget));
+        // dump_il2cpp.cs:83093 SkillCastingRequirement.IsCastable (gap 128 -> hook)
+        InstallValueHook(g_CastableProbe, 0x22EF358, reinterpret_cast<void*>(HookIsCastable));
+        // dump_il2cpp.cs:164595 Stats.get_BaseFloatValue (gap 28 -> hook)
+        InstallValueHook(g_BaseFloatProbe, 0x261FF50, reinterpret_cast<void*>(HookBaseFloatValue));
+        // dump_il2cpp.cs:164646 Stats.BakeFloatValue (gap 32 -> hook)
+        InstallValueHook(g_BakeFloatProbe, 0x2621FF0, reinterpret_cast<void*>(HookBakeFloatValue));
+        // dump_il2cpp.cs:154963 DungeonEffectGoNextStageSystem.Win (gap 124 -> hook)
+        InstallValueHook(g_WinProbe, 0x25CA9C0, reinterpret_cast<void*>(HookWin));
+        // dump_il2cpp.cs:154954 DungeonEffectGoNextStageSystem.FinishSetupDungeon (gap 216 -> hook)
+        InstallValueHook(g_FinishSetupProbe, 0x25CA5BC, reinterpret_cast<void*>(HookFinishSetup));
+        // dump_il2cpp.cs:101436 MainCharacterData.AddPlayTime (gap 24 -> hook)
+        InstallValueHook(g_AddPTProbe, 0x23A21F8, reinterpret_cast<void*>(HookAddPlayTime));
+        // dump_il2cpp.cs:102557 UserData.AddPlayTime (gap 24 -> hook)
+        InstallValueHook(g_AddPTUProbe, 0x23A3DB0, reinterpret_cast<void*>(HookAddPlayTimeUser));
+        // dump_il2cpp.cs:91553 NodeProgress.IsCompletedStar (gap 48 -> hook)
+        InstallValueHook(g_StarsQProbe, 0x2335B9C, reinterpret_cast<void*>(HookIsCompletedStar));
+        // dump_il2cpp.cs:91556 NodeProgress.SetCompletedStar (gap 52 -> hook)
+        InstallValueHook(g_StarsSetProbe, 0x2335BCC, reinterpret_cast<void*>(HookSetCompletedStar));
+        // dump_il2cpp.cs:102882 UserDataUtils.CheckMainCharacterDataAvailable (gap 380 -> hook)
+        InstallValueHook(g_CheckAvailProbe, 0x23AD46C, reinterpret_cast<void*>(HookCharAvailable));
+        // dump_il2cpp.cs:99346 ValidateUserDataCmd.ValidateCostumeData (gap 1252 -> hook)
+        InstallValueHook(g_ValidateCostumeProbe, 0x2383E74, reinterpret_cast<void*>(HookValidateCostume));
+        // dump_il2cpp.cs:277876 FeatureUnlockedData.HasUnlocked (gap 88 -> hook)
+        InstallValueHook(g_HasUnlockedProbe, 0x29CD94C, reinterpret_cast<void*>(HookHasUnlocked));
+        // dump_il2cpp.cs:277939 FeatureUtils.IsUnlockFeature (gap 276 -> hook)
+        InstallValueHook(g_UnlockFeatProbe, 0x29CE084, reinterpret_cast<void*>(HookIsUnlockFeature));
+        // dump_il2cpp.cs:120034 SphereSocketTypeInfo.get_Type (gap 92 -> hook)
+        InstallValueHook(g_SocketTypeProbe, 0x246E0A4, reinterpret_cast<void*>(HookSocketType));
+        // dump_il2cpp.cs:218268 SphereCollectData.get_Rarity (gap 24 -> hook)
+        InstallValueHook(g_SphereRarityProbe, 0x2813394, reinterpret_cast<void*>(HookSphereRarity));
+        // dump_il2cpp.cs:15883 WorldRankUtils.GetAscendRarityCap Difficulty (gap 32 -> hook)
+        InstallValueHook(g_AscendCapDProbe, 0x1E9689C, reinterpret_cast<void*>(HookAscendCapDifficulty));
+        // dump_il2cpp.cs:15886 WorldRankUtils.GetAscendRarityCap MainCharacterData (gap 44 -> hook)
+        InstallValueHook(g_AscendCapMProbe, 0x1E968BC, reinterpret_cast<void*>(HookAscendCapMainChar));
+        // dump_il2cpp.cs:15889 WorldRankUtils.GetEvolveRarityCap Difficulty (gap 32 -> hook)
+        InstallValueHook(g_EvolveCapDProbe, 0x1E968E8, reinterpret_cast<void*>(HookEvolveCapDifficulty));
+        // dump_il2cpp.cs:15892 WorldRankUtils.GetEvolveRarityCap MainCharacterData (gap 44 -> hook)
+        InstallValueHook(g_EvolveCapMProbe, 0x1E96908, reinterpret_cast<void*>(HookEvolveCapMainChar));
+        // dump_il2cpp.cs:247697 UpgradeItemLogic.GetUpgradeCost (gap 172 -> hook)
+        InstallValueHook(g_UpCostProbe, 0x28E7B44, reinterpret_cast<void*>(HookGetUpgradeCost));
+        // dump_il2cpp.cs:112717 EquipmentLevelUpPrice.GetPrice (gap 84 -> hook)
+        InstallValueHook(g_GetPriceProbe, 0x242E734, reinterpret_cast<void*>(HookGetPrice));
+        // dump_il2cpp.cs:102087 ResourceDataExtension.ConsumeValue (gap 648 -> hook)
+        InstallValueHook(g_ConsumeProbe, 0x23A4F00, reinterpret_cast<void*>(HookConsumeValue));
+        // dump_il2cpp.cs:272045 GachaEventDrawLogic.GetGachaEventData (gap 184 -> hook)
+        InstallValueHook(g_GachaDataProbe, 0x29A4998, reinterpret_cast<void*>(HookGetGachaData));
+        // dump_il2cpp.cs:272036 GachaEventDrawLogic.RandomPick (gap 816 -> hook)
+        InstallValueHook(g_RandomPickProbe, 0x29A4C90, reinterpret_cast<void*>(HookRandomPick));
+        // dump_il2cpp.cs:324204 InstantLevelUpEquipmentView.LevelUpCount (gap 272 -> hook)
+        InstallValueHook(g_LevelUpCountProbe, 0x1F244C0, reinterpret_cast<void*>(HookLevelUpCount));
+        // dump_il2cpp.cs:15865 WorldRankUtils.GetEquipmentLevelCap Difficulty (gap 56 -> hook)
+        InstallValueHook(g_CapDProbe, 0x1E967AC, reinterpret_cast<void*>(HookLevelCapDifficulty));
+        // dump_il2cpp.cs:15868 WorldRankUtils.GetEquipmentLevelCap MainCharacterData (gap 24 -> hook)
+        InstallValueHook(g_CapMProbe, 0x1E967E4, reinterpret_cast<void*>(HookLevelCapMainChar));
+        // dump_il2cpp.cs:373192 AncientWeaponUtils.GetSubStatScale (gap 192 -> hook)
+        InstallValueHook(g_SubStatProbe, 0x206FB74, reinterpret_cast<void*>(HookSubStatScale));
+        // dump_il2cpp.cs:33542 OnBannedByBlacklistCmd.Execute (gap 1112 -> hook)
+        InstallValueHook(g_BannedProbe, 0x2164E14, reinterpret_cast<void*>(HookBannedExecute));
+        // dump_il2cpp.cs:86418 DungeonFactory spawn handler (gap 196 -> hook)
+        InstallValueHook(g_SpawnProbe, 0x2313960, reinterpret_cast<void*>(HookSpawnHandler));
         // A toggle is available only when its capture chain installed; the
         // retry rounds below re-chain through FinalizeAvailability.
         FinalizeAvailability();
@@ -1577,10 +1728,9 @@ void* hack_thread(void*) {
 
     // Retry deferred installs. Game boot competes for memory/maps, so the
     // first pass can fail transiently (mmap veneer, mprotect, unreadable
-    // /proc/self/maps) and CustomHook's near-veneer choice varies per launch
-    // - which is why a different set of toggles used to stay grey. Each round
-    // re-rolls those decisions; a success un-greys its whole group through
-    // FinalizeAvailability.
+    // /proc/self/maps) and CustomHook's near-veneer choice varies per launch.
+    // Each round re-rolls those decisions; a success un-greys its whole group
+    // through FinalizeAvailability.
     for (int round = 0; round < 20 && !g_StopHackThread.load(); ++round) {
         if (g_InstallRetries.empty()) break;
         sleep(1);
