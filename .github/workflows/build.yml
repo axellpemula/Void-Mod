@@ -232,13 +232,7 @@ jobs:
             # Pixeldrain view pages (/file/<id>, /u/<id>) answer with HTML;
             # the raw bytes live at /api/file/<id>. Normalize the secret's
             # URL here instead of modifying the secret itself.
-            eff_url=$(printf '%s' "$BASE_APK_URL" | python3 -c '
-import re, sys, urllib.parse as u
-raw = sys.stdin.read().strip()
-p = u.urlparse(raw)
-m = re.match(r"^/(?:file|u)/([A-Za-z0-9]+)", p.path) if p.netloc.endswith("pixeldrain.com") else None
-print((p.scheme + "://" + p.netloc + "/api/file/" + m.group(1)) if m else raw)
-')
+            eff_url=$(printf '%s' "$BASE_APK_URL" | python3 -c 'import re, sys, urllib.parse as u; raw = sys.stdin.read().strip(); p = u.urlparse(raw); m = re.match(r"^/(?:file|u)/([A-Za-z0-9]+)", p.path) if p.netloc.endswith("pixeldrain.com") else None; print((p.scheme + "://" + p.netloc + "/api/file/" + m.group(1)) if m else raw)')
             ua="Mozilla/5.0 (Linux; Android 14; VoidMod-CI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             ctype=$(curl -sSfL --retry 3 -A "$ua" -o base.apk -w '%{content_type}' "$eff_url")
             size=$(stat -c %s base.apk)
