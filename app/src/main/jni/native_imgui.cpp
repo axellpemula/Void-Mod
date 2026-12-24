@@ -180,22 +180,27 @@ constexpr int kSocketCap = 16;
 std::atomic<void*> g_SocketInfos[kSocketCap];
 std::atomic<int> g_SocketCount{0};
 
-// Field offsets (instance layout - never RVAs).
-constexpr std::uintptr_t kMcdLevel = 0x10;        // dump_il2cpp.cs:101132
-constexpr std::uintptr_t kMcdPlayTime = 0x7C;     // dump_il2cpp.cs:101147
-constexpr std::uintptr_t kMcdKeyData = 0x80;      // dump_il2cpp.cs:101148
-constexpr std::uintptr_t kKeyMax = 0x14;          // dump_il2cpp.cs:150957
-constexpr std::uintptr_t kKeyCur = 0x18;          // dump_il2cpp.cs:150958
-constexpr std::uintptr_t kUdOpalData = 0x80;      // dump_il2cpp.cs:102468
-constexpr std::uintptr_t kTicketData = 0x18;      // dump_il2cpp.cs:272268
-constexpr std::uintptr_t kDmgCasterId = 0x28;     // dump_il2cpp.cs:82208
-constexpr std::uintptr_t kSpawnEntity = 0x18;     // dump_il2cpp.cs:266168
-constexpr std::uintptr_t kSpawnBasicStats = 0x28; // dump_il2cpp.cs:266170
-constexpr std::uintptr_t kEntityId = 0x10;        // dump_il2cpp.cs:83436
-constexpr std::uintptr_t kSocketMaxCount = 0x18;  // dump_il2cpp.cs:120023
-constexpr std::uintptr_t kStatsType = 0x10;       // dump_il2cpp.cs:164535
-constexpr std::uintptr_t kListItems = 0x10;       // List<T>._items (dump_il2cpp.cs:476360)
-constexpr std::uintptr_t kListSize = 0x18;        // List<T>._size (dump_il2cpp.cs:476361)
+// Field offsets (instance layout - never RVAs). Format: <C# type> @ dump line.
+// The cited dump line carries both the field type and the same offset, and
+// the CI test asserts type token + offset against that exact line. Reads and
+// writes below use typed helpers (ReadI32/WriteI32/WriteF32/GetPtr/WritePtr)
+// matching each type; object fields are pointers, ProtectedInt/Double are
+// { string v } structs built through the game's own Parse/ctor.
+constexpr std::uintptr_t kMcdLevel = 0x10;        // float @ dump_il2cpp.cs:101132
+constexpr std::uintptr_t kMcdPlayTime = 0x7C;     // int @ dump_il2cpp.cs:101147
+constexpr std::uintptr_t kMcdKeyData = 0x80;      // KeyData* @ dump_il2cpp.cs:101148
+constexpr std::uintptr_t kKeyMax = 0x14;          // int @ dump_il2cpp.cs:150957
+constexpr std::uintptr_t kKeyCur = 0x18;          // float @ dump_il2cpp.cs:150958
+constexpr std::uintptr_t kUdOpalData = 0x80;      // ResourceData* @ dump_il2cpp.cs:102468
+constexpr std::uintptr_t kTicketData = 0x18;      // ResourceData* @ dump_il2cpp.cs:272268
+constexpr std::uintptr_t kDmgCasterId = 0x28;     // int @ dump_il2cpp.cs:82208
+constexpr std::uintptr_t kSpawnEntity = 0x18;     // Entity* @ dump_il2cpp.cs:266168
+constexpr std::uintptr_t kSpawnBasicStats = 0x28; // HeroConfig.BasicStats* @ dump_il2cpp.cs:266170
+constexpr std::uintptr_t kEntityId = 0x10;        // int @ dump_il2cpp.cs:83436
+constexpr std::uintptr_t kSocketMaxCount = 0x18;  // ProtectedInt { string } 8B @ dump_il2cpp.cs:120023
+constexpr std::uintptr_t kStatsType = 0x10;       // StatsType enum int @ dump_il2cpp.cs:164535
+constexpr std::uintptr_t kListItems = 0x10;       // object[]* @ dump_il2cpp.cs:476360
+constexpr std::uintptr_t kListSize = 0x18;        // int @ dump_il2cpp.cs:476361
 constexpr int kStatsTypeAtkSpeed = 27;            // dump_il2cpp.cs:164779
 constexpr int kEntityRoleHero = 2;                // dump_il2cpp.cs:266156
 constexpr int kRarityUltimate = 6;                // dump_il2cpp.cs:324617

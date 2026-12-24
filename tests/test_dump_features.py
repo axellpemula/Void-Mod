@@ -78,7 +78,7 @@ HOOK_RE = re.compile(
 DIRECT_RVA_RE = re.compile(r'getAbsoluteAddress\("libil2cpp\.so", (0x[0-9A-Fa-f]+)\)')
 CITE_RE = re.compile(r"dump_il2cpp\.cs:(\d+)")
 OFFSET_RE = re.compile(
-    r"constexpr std::uintptr_t (k\w+) = (0x[0-9A-Fa-f]+);\s*//.*dump_il2cpp\.cs:(\d+)"
+    r"constexpr std::uintptr_t (k\w+) = (0x[0-9A-Fa-f]+);[ \t]*// ([^@\n]+) @ dump_il2cpp\.cs:(\d+)"
 )
 INT_CONST_RE = re.compile(
     r"constexpr int (k\w+) = (-?\d+);[ \t]*//.*dump_il2cpp\.cs:(\d+)"
@@ -204,13 +204,20 @@ class DumpTargets(unittest.TestCase):
     def test_field_offset_constants_cite_dump_lines(self):
         lines = dump_lines()
         found = OFFSET_RE.findall(native_text())
-        self.assertGreaterEqual(len(found), 10, "expected the offset table")
-        for name, offset, line_no in found:
+        self.assertGreaterEqual(len(found), 15, "expected the full offset table")
+        for name, offset, type_note, line_no in found:
             with self.subTest(name=name):
                 cited = lines[int(line_no) - 1]
                 self.assertIn(
                     f"// {offset}", cited,
                     f"{name}={offset} cites line {line_no} without field offset {offset}",
+                )
+                # The declared C# type must appear on the same dump line, so
+                # offset + type + line stay bound together.
+                token = type_note.strip().split()[0].rstrip("*")
+                self.assertIn(
+                    token, cited,
+                    f"{name}: type token {token!r} not found at cited line {line_no}",
                 )
 
     def test_int_constants_cite_dump_lines(self):
