@@ -84,7 +84,15 @@ Komponen `FallGirl` (class dump.cs:294252), ukuran 536 byte:
 3. **Instant Qualify** - tombol → antrian → `SetGameState(data, Winner=1, frame)`
    untuk data pemain lokal. **Best effort**: server (Scopely) bisa
    merekonsiliasi hasil round.
-4. **Capture pemain** - tiga jalur redundan (`SetGameState`, `IsPlaying`,
+4. **Capture pemain (diperkuat)** - `TryCaptureLocal` kini **memvalidasi
+   EntityRef kosong (raw 0, dump.cs:802714 EntityRef.None) dan me-refresh
+   latch di setiap event state** - bug awal: latch diambil di lobby saat
+   EntityRef belum ter-assign (0), sehingga gerbang `filter.e` selalu miss
+   dan semua field-sync mati walau UI menampilkan "ready". Reset ronde juga
+   membersihkan latch (EntityRef berubah tiap ronde). Halaman Match kini
+   menampilkan diagnostik layar (hooks installed, sync gate hit/miss,
+   nilai entity) karena logcat tidak selalu tersedia. Tiga jalur redundan
+   (`SetGameState`, `IsPlaying`,
    `ShouldUseAiMovement`) meng-upsert snapshot (data ptr + PlayerRef), cap 32
    slot round-robin; gerbang lokal dari `_localUsers` list (layout il2cpp:
    List `_items` @0x10 `_size` @0x18, array data @+0x20).
