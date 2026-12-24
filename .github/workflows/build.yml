@@ -235,7 +235,31 @@ jobs:
             echo "::notice::Base APK downloaded: $size bytes (content-type: ${ctype:-unknown})"
             magic=$(head -c 2 base.apk | od -An -tx1 | tr -d ' \n')
             if [ "$magic" != "504b" ]; then
-              echo "::error::BASE_APK_URL did not return an APK: magic=$magic size=$size content-type=${ctype:-unknown}. The host served a non-zip page to the runner - re-check that the secret link is a direct-download URL for the game APK."
+              # Non-zip answer: identify the page by its <title> (never print
+              # the URL) and try one generic rescue - file hosts such as
+              # Google Drive serve a confirm interstitial whose on-page link
+              # points at the real bytes.
+              page_title=$(grep -o -m1 '<title>[^<]*</title>' base.apk 2>/dev/null | sed 's/<[^>]*>//g' || true)
+              echo "::notice::non-zip page title: ${page_title:-n/a}"
+              follow=$(grep -oE 'href="[^"]+"' base.apk 2>/dev/null | grep -E 'download|confirm' | head -1 | sed -E 's/^href="//; s/"$//' || true)
+              if [ -n "$follow" ]; then
+                origin=$(printf '%s' "$BASE_APK_URL" | python3 -c "import sys, urllib.parse as u; p = u.urlparse(sys.stdin.read().strip()); print(p.scheme + '://' + p.netloc)")
+                case "$follow" in
+                  http*) full="$follow" ;;
+                  /*) full="$origin$follow" ;;
+                  *) full="$origin/$follow" ;;
+                esac
+                echo "::notice::following interstitial download link (host: $(printf '%s' "$origin" | sed -E 's#^[a-z]+://##'))"
+                ctype=$(curl -sSfL --retry 3 \
+                  -A "Mozilla/5.0 (Linux; Android 14; VoidMod-CI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36" \
+                  -o base.apk -w '%{content_type}' "$full")
+                size=$(stat -c %s base.apk)
+                magic=$(head -c 2 base.apk | od -An -tx1 | tr -d ' \n')
+                echo "::notice::rescue attempt: $size bytes, magic=$magic, content-type=${ctype:-unknown}"
+              fi
+            fi
+            if [ "$magic" != "504b" ]; then
+              echo "::error::BASE_APK_URL did not return an APK: magic=$magic size=$size content-type=${ctype:-unknown} page-title='${page_title:-n/a}'. Re-check the secret: it must be a direct-download link that yields zip bytes for curl (not a file-view page)."
               exit 1
             fi
             echo "== ABI list =="
