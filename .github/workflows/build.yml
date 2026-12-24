@@ -226,40 +226,49 @@ jobs:
             fi
 
             # --- Phase 0 audit + STOP gate on the real base APK ---
-            # Browser UA + content-type capture: some file hosts answer curl's
-            # default UA with an HTML interstitial instead of the APK bytes.
-            ctype=$(curl -sSfL --retry 3 \
-              -A "Mozilla/5.0 (Linux; Android 14; VoidMod-CI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36" \
-              -o base.apk -w '%{content_type}' "$BASE_APK_URL")
+            # This section runs with xtrace OFF: BASE_APK_URL and any URL
+            # derived from it must never reach the log.
+            set +x
+            # Pixeldrain view pages (/file/<id>, /u/<id>) answer with HTML;
+            # the raw bytes live at /api/file/<id>. Normalize the secret's
+            # URL here instead of modifying the secret itself.
+            eff_url=$(printf '%s' "$BASE_APK_URL" | python3 -c '
+import re, sys, urllib.parse as u
+raw = sys.stdin.read().strip()
+p = u.urlparse(raw)
+m = re.match(r"^/(?:file|u)/([A-Za-z0-9]+)", p.path) if p.netloc.endswith("pixeldrain.com") else None
+print((p.scheme + "://" + p.netloc + "/api/file/" + m.group(1)) if m else raw)
+')
+            ua="Mozilla/5.0 (Linux; Android 14; VoidMod-CI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            ctype=$(curl -sSfL --retry 3 -A "$ua" -o base.apk -w '%{content_type}' "$eff_url")
             size=$(stat -c %s base.apk)
-            echo "::notice::Base APK downloaded: $size bytes (content-type: ${ctype:-unknown})"
             magic=$(head -c 2 base.apk | od -An -tx1 | tr -d ' \n')
+            echo "::notice::Base APK: $size bytes, magic=$magic, content-type=${ctype:-unknown}"
+            page_title=""
             if [ "$magic" != "504b" ]; then
-              # Non-zip answer: identify the page by its <title> (never print
-              # the URL) and try one generic rescue - file hosts such as
-              # Google Drive serve a confirm interstitial whose on-page link
-              # points at the real bytes.
+              # Identify the page by its <title> (never print the URL) and try
+              # one generic rescue - hosts such as Google Drive serve a confirm
+              # interstitial whose on-page link points at the real bytes.
               page_title=$(grep -o -m1 '<title>[^<]*</title>' base.apk 2>/dev/null | sed 's/<[^>]*>//g' || true)
               echo "::notice::non-zip page title: ${page_title:-n/a}"
               follow=$(grep -oE 'href="[^"]+"' base.apk 2>/dev/null | grep -E 'download|confirm' | head -1 | sed -E 's/^href="//; s/"$//' || true)
               if [ -n "$follow" ]; then
-                origin=$(printf '%s' "$BASE_APK_URL" | python3 -c "import sys, urllib.parse as u; p = u.urlparse(sys.stdin.read().strip()); print(p.scheme + '://' + p.netloc)")
+                origin=$(printf '%s' "$eff_url" | python3 -c "import sys, urllib.parse as u; p = u.urlparse(sys.stdin.read()); print(p.scheme + '://' + p.netloc)")
                 case "$follow" in
                   http*) full="$follow" ;;
                   /*) full="$origin$follow" ;;
                   *) full="$origin/$follow" ;;
                 esac
-                echo "::notice::following interstitial download link (host: $(printf '%s' "$origin" | sed -E 's#^[a-z]+://##'))"
-                ctype=$(curl -sSfL --retry 3 \
-                  -A "Mozilla/5.0 (Linux; Android 14; VoidMod-CI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36" \
-                  -o base.apk -w '%{content_type}' "$full")
+                echo "::notice::following interstitial download link"
+                ctype=$(curl -sSfL --retry 3 -A "$ua" -o base.apk -w '%{content_type}' "$full")
                 size=$(stat -c %s base.apk)
                 magic=$(head -c 2 base.apk | od -An -tx1 | tr -d ' \n')
-                echo "::notice::rescue attempt: $size bytes, magic=$magic, content-type=${ctype:-unknown}"
+                echo "::notice::rescue: $size bytes, magic=$magic, content-type=${ctype:-unknown}"
               fi
             fi
+            set -x
             if [ "$magic" != "504b" ]; then
-              echo "::error::BASE_APK_URL did not return an APK: magic=$magic size=$size content-type=${ctype:-unknown} page-title='${page_title:-n/a}'. Re-check the secret: it must be a direct-download link that yields zip bytes for curl (not a file-view page)."
+              echo "::error::BASE_APK_URL did not return an APK: magic=$magic size=$size content-type=${ctype:-unknown} page-title='${page_title:-n/a}'. Re-check the secret: it must yield zip bytes for curl (pixeldrain: /file/<id> and /u/<id> are handled automatically; other hosts need a direct-download link)."
               exit 1
             fi
             echo "== ABI list =="
