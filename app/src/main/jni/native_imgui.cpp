@@ -134,6 +134,10 @@ std::atomic<void*> g_LocalData{nullptr}; // local FallGirlPlayerData snapshot
 std::atomic<void*> g_Frame{nullptr};     // last seen Quantum Frame*
 std::atomic<unsigned char> g_GameplayState{0}; // GameplayState (dump.cs:276928)
 std::atomic<int> g_SnapCount{0};
+// Match-page diagnostics (screen is the only channel without logcat).
+std::atomic<int> g_SyncGateHits{0};      // movement ticks where gate matched
+std::atomic<int> g_SyncGateMisses{0};    // captured but entity mismatch
+std::atomic<uint64_t> g_LastFilterEntity{0}; // last filter.e raw seen
 
 // Per-player FallGirlPlayerData snapshots (atomic slots): enough for a full
 // lobby, round-robined when full.
@@ -489,7 +493,12 @@ void SyncLocalFallGirl(void* filter) {
     }
     uint64_t entity = 0;
     std::memcpy(&entity, filter, sizeof(uint64_t));
-    if (entity != g_LocalEntity.load(std::memory_order_acquire)) return;
+    g_LastFilterEntity.store(entity, std::memory_order_relaxed);
+    if (entity != g_LocalEntity.load(std::memory_order_acquire)) {
+        g_SyncGateMisses.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_SyncGateHits.fetch_add(1, std::memory_order_relaxed);
     void* fg = nullptr;
     std::memcpy(&fg, static_cast<unsigned char*>(filter) + kFilterFallGirlOffset,
                 sizeof(void*));
@@ -504,9 +513,12 @@ void SyncLocalFallGirl(void* filter) {
 // GameManager._gameTargetManager (dump.cs:41643, instance offset 0x68) ->
 // GameTargetManager._localUsers (dump.cs:41810, offset 0x20, List<>).
 // List<T> layout: _items @0x10, _size @0x18; reference array data @+0x20.
-// LocalUserGameplay (dump.cs:203577): EntityRef @0x20, PlayerRef @0x30.
+// LocalUserGameplay (dump.cs:203577, class): EntityRef @0x20, PlayerRef @0x30.
+// Refresh on every call: EntityRef/PlayerRef are assigned only when the round
+// entity spawns, so a latch taken in the lobby would be empty (raw 0) and the
+// movement gate would miss forever. Empty EntityRef (raw 0, dump.cs:802714
+// EntityRef.None) is never latched; previous valid values are kept.
 void TryCaptureLocal() {
-    if (g_LocalCaptured.load(std::memory_order_acquire)) return;
     void* gtm = g_GameTargetManager.load(std::memory_order_acquire);
     if (!gtm) return;
     void* list = nullptr;
@@ -525,16 +537,23 @@ void TryCaptureLocal() {
     uint32_t player = 0;
     std::memcpy(&entity, static_cast<unsigned char*>(lug) + 0x20, sizeof(uint64_t));
     std::memcpy(&player, static_cast<unsigned char*>(lug) + 0x30, sizeof(uint32_t));
+    if (entity == 0) return; // not spawned yet - retry next event/tick
+    const bool first = !g_LocalCaptured.load(std::memory_order_acquire);
+    const bool changed =
+        entity != g_LocalEntity.load(std::memory_order_acquire) ||
+        player != g_LocalPlayer.load(std::memory_order_acquire);
     g_LocalEntity.store(entity, std::memory_order_release);
     g_LocalPlayer.store(player, std::memory_order_release);
     g_LocalCaptured.store(true, std::memory_order_release);
     // Link the matching player-data snapshot if it arrived first.
-    for (int i = 0; i < kPlayerSnapCap; ++i) {
-        if (g_PlayerSnaps[i].data.load(std::memory_order_acquire) &&
-            g_PlayerSnaps[i].player.load(std::memory_order_acquire) == player) {
-            g_LocalData.store(g_PlayerSnaps[i].data.load(std::memory_order_acquire),
-                              std::memory_order_release);
-            break;
+    if (first || changed) {
+        for (int i = 0; i < kPlayerSnapCap; ++i) {
+            if (g_PlayerSnaps[i].data.load(std::memory_order_acquire) &&
+                g_PlayerSnaps[i].player.load(std::memory_order_acquire) == player) {
+                g_LocalData.store(g_PlayerSnaps[i].data.load(std::memory_order_acquire),
+                                  std::memory_order_release);
+                break;
+            }
         }
     }
 }
@@ -573,6 +592,11 @@ void ResetRoundCaptures() {
     }
     g_SnapCursor.store(0, std::memory_order_release);
     g_SnapCount.store(0, std::memory_order_release);
+    // EntityRef changes every round - drop the local latch so the next
+    // state event re-reads fresh LUG data (empty is never kept).
+    g_LocalCaptured.store(false, std::memory_order_release);
+    g_LocalEntity.store(0, std::memory_order_release);
+    g_LocalPlayer.store(0, std::memory_order_release);
     g_LocalData.store(nullptr, std::memory_order_release);
     g_Frame.store(nullptr, std::memory_order_release);
     g_EliminateFired.store(-1, std::memory_order_release);
@@ -594,10 +618,7 @@ void HookGameplayState(void* instance, void* eventObj, const void* method) {
     if (instance) {
         void* gtm = nullptr;
         std::memcpy(&gtm, static_cast<unsigned char*>(instance) + 0x68, sizeof(void*));
-        if (gtm) {
-            g_GameTargetManager.store(gtm, std::memory_order_release);
-            TryCaptureLocal();
-        }
+        if (gtm) g_GameTargetManager.store(gtm, std::memory_order_release);
     }
     if (eventObj) {
         unsigned char state = 0;
@@ -606,6 +627,7 @@ void HookGameplayState(void* instance, void* eventObj, const void* method) {
         g_GameplayState.store(state, std::memory_order_release);
         if (state == 3) ResetRoundCaptures(); // Level Intro -> fresh round
     }
+    TryCaptureLocal(); // refresh AFTER reset so a new round latches fresh data
     RunQueuedActions();
 }
 
@@ -1095,6 +1117,24 @@ void RenderUI() {
                     g_SnapCount.load(std::memory_order_relaxed));
         if (!g_LocalCaptured.load(std::memory_order_relaxed))
             ImGui::TextDisabled("Switch screens once so the game hooks can attach");
+        ImGui::Spacing();
+        ImGui::TextDisabled("Diagnostics");
+        const int installedCount =
+            (g_StateProbe.installed ? 1 : 0) + (g_MovementProbe.installed ? 1 : 0) +
+            (g_SetStateProbe.installed ? 1 : 0) + (g_IsPlayingProbe.installed ? 1 : 0) +
+            (g_AiMoveProbe.installed ? 1 : 0);
+        ImGui::Text("Hooks installed: %d/5", installedCount);
+        ImGui::Text("Sync gate: %d hit / %d miss",
+                    g_SyncGateHits.load(std::memory_order_relaxed),
+                    g_SyncGateMisses.load(std::memory_order_relaxed));
+        ImGui::Text("Local entity: 0x%016llX",
+                    (unsigned long long)g_LocalEntity.load(std::memory_order_relaxed));
+        ImGui::Text("Filter entity: 0x%016llX",
+                    (unsigned long long)g_LastFilterEntity.load(std::memory_order_relaxed));
+        ImGui::Text("Local player: %u",
+                    g_LocalPlayer.load(std::memory_order_relaxed));
+        ImGui::Text("Frame: %s",
+                    g_Frame.load(std::memory_order_relaxed) ? "seen" : "none");
     }
     // Economy page: server-validated commerce - nothing to change locally.
     if (g_SelectedPage == 3) {

@@ -261,6 +261,10 @@ class MenuTest(unittest.TestCase):
         self.assertIn('g_DashBoost', self.native)
         self.assertIn('g_SlowFall', self.native)
         self.assertIn('g_BodySync', self.native)
+        self.assertIn('g_SyncGateHits', self.native)
+        self.assertIn('g_LastFilterEntity', self.native)
+        self.assertIn('Hooks installed', self.native)
+        self.assertIn('dump.cs:802714', self.native)
         self.assertIn('g_LocalCaptured', self.native)
         self.assertIn('TryCaptureLocal', self.native)
         self.assertIn('CapturePlayerData', self.native)
@@ -495,6 +499,9 @@ std::atomic<void*> g_LocalData{nullptr};
 std::atomic<void*> g_Frame{nullptr};
 std::atomic<unsigned char> g_GameplayState{0};
 std::atomic<int> g_SnapCount{0};
+std::atomic<int> g_SyncGateHits{0};
+std::atomic<int> g_SyncGateMisses{0};
+std::atomic<uint64_t> g_LastFilterEntity{0};
 struct PlayerSnap {
     std::atomic<void*> data{nullptr};
     std::atomic<uint32_t> player{0};
@@ -820,11 +827,30 @@ static bool IsExecutableTarget(uintptr_t addr, size_t) { return addr != 0; }
 
     g_GameTargetManager.store(gtm);
     g_LocalCaptured.store(false);
+    // Empty EntityRef (lobby, not spawned) must NOT latch - this was the
+    // bug that made every field-sync gate miss while the UI showed "ready".
+    uint64_t zeroEntity = 0;
+    std::memcpy(lug + 0x20, &zeroEntity, 8);
+    TryCaptureLocal();
+    assert(!g_LocalCaptured.load());
+    assert(g_LocalEntity.load() == 0);
+    // Assigned EntityRef latches.
+    std::memcpy(lug + 0x20, &entity, 8);
     TryCaptureLocal();
     assert(g_LocalCaptured.load());
     assert(g_LocalEntity.load() == entity);
     assert(g_LocalPlayer.load() == 7);
-    TryCaptureLocal(); // idempotent
+    // Refresh on later events: changed values update the latch.
+    uint64_t entity2 = 0x00BB000000000002ull;
+    uint32_t player2 = 9;
+    std::memcpy(lug + 0x20, &entity2, 8);
+    std::memcpy(lug + 0x30, &player2, 4);
+    TryCaptureLocal();
+    assert(g_LocalEntity.load() == entity2);
+    assert(g_LocalPlayer.load() == 9);
+    std::memcpy(lug + 0x20, &entity, 8);
+    std::memcpy(lug + 0x30, &player, 4);
+    TryCaptureLocal();
     assert(g_LocalPlayer.load() == 7);
 
     // Snapshots: upsert + dedupe + local link (data arrives after local).
@@ -840,11 +866,14 @@ static bool IsExecutableTarget(uintptr_t addr, size_t) { return addr != 0; }
     assert(g_SnapCount.load() == 2);
     assert(g_LocalData.load() == d1);
 
-    // Round reset clears snapshots and the local-data link.
+    // Round reset clears snapshots, the local-data link AND the local latch
+    // (EntityRef changes every round).
     ResetRoundCaptures();
     assert(g_SnapCount.load() == 0);
     assert(g_LocalData.load() == nullptr);
     assert(g_PlayerSnaps[0].data.load() == nullptr);
+    assert(!g_LocalCaptured.load());
+    assert(g_LocalEntity.load() == 0);
 
     // Data-first order: snapshot before local capture, then linked by
     // TryCaptureLocal's scan.
